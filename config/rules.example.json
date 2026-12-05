@@ -1,0 +1,13 @@
+{
+  "name": "Illustrative MOBA role quests — NOT current League patch data",
+  "status": "placeholder",
+  "tickSeconds": 10,
+  "maxGameSeconds": 1800,
+  "roles": {
+    "top": { "questTarget": 100 },
+    "jungle": { "questTarget": 100 },
+    "mid": { "questTarget": 100 },
+    "bot": { "questTarget": 100 },
+    "support": { "questTarget": 100 }
+  }
+}

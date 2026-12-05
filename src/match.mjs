@@ -1,0 +1,166 @@
+import { makeRng, roles } from './toy-engine.mjs';
+
+const bases = { blue: { x: 8, y: 92 }, red: { x: 92, y: 8 } };
+const teams = Object.keys(bases);
+const lanes = [
+  [bases.blue, { x: 8, y: 8 }, bases.red],
+  [bases.blue, bases.red],
+  [bases.blue, { x: 92, y: 92 }, bases.red],
+];
+const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+const pointBetween = (a, b, ratio) => ({
+  x: a.x + (b.x - a.x) * ratio,
+  y: a.y + (b.y - a.y) * ratio,
+});
+const moveToward = (unit, target, speed) => {
+  Object.assign(unit, pointBetween(unit, target, Math.min(1, speed / (distance(unit, target) || 1))));
+};
+const alive = unit => unit.hp > 0;
+const idle = { type: 'wait' };
+
+function initialUnits() {
+  const units = teams.flatMap(team => [
+    { id: team + '-nexus', kind: 'nexus', team, hp: 240, ...bases[team] },
+    ...lanes.map((path, lane) => ({
+      id: team + '-tower-' + lane, kind: 'tower', team, hp: 120,
+      ...pointBetween(bases[team], path.length === 3 ? path[1] : bases[team === 'blue' ? 'red' : 'blue'], 0.38),
+    })),
+  ]);
+  return units.concat([
+    { id: 'north-camp', kind: 'camp', team: null, hp: 65, x: 28, y: 43 },
+    { id: 'south-camp', kind: 'camp', team: null, hp: 65, x: 72, y: 57 },
+    { id: 'river-objective', kind: 'objective', team: null, hp: 140, x: 62, y: 62 },
+  ]);
+}
+
+function observe(state, player) {
+  const allies = [...state.players, ...state.units].filter(unit => unit.team === player.team && alive(unit));
+  const visible = unit => allies.some(ally => distance(ally, unit) <= 20);
+  return {
+    tick: state.tick,
+    self: player,
+    allies,
+    visible: [...state.players, ...state.units].filter(unit =>
+      unit.team !== player.team && alive(unit) && visible(unit)),
+  };
+}
+
+function validateAction(action) {
+  if (!action || typeof action !== 'object') throw new TypeError('Expected an action object');
+  if (action.type === 'wait' || action.type === 'recall') return { type: action.type };
+  if (action.type === 'attack' && typeof action.target === 'string') {
+    return { type: 'attack', target: action.target };
+  }
+  if (action.type === 'move' && [action.x, action.y].every(n => Number.isFinite(n) && n >= 0 && n <= 100)) {
+    return { type: 'move', x: action.x, y: action.y };
+  }
+  throw new TypeError('Invalid action');
+}
+
+export function createMatch(seed = 42, { maxTicks = 1800 } = {}) {
+  if (!Number.isInteger(seed) || seed < 1 || seed > 0xffffffff) throw new RangeError('Invalid seed');
+  if (!Number.isSafeInteger(maxTicks) || maxTicks < 1) throw new RangeError('Invalid maxTicks');
+  const rng = makeRng(seed);
+  const state = {
+    tick: 0,
+    winner: null,
+    done: false,
+    players: teams.flatMap(team => roles.map(role => ({
+      id: team + '-' + role, kind: 'player', team, role, ...bases[team],
+      hp: 100, gold: 500, xp: 0, respawnAt: 0,
+    }))),
+    units: initialUnits(),
+  };
+  const frames = [];
+  const observations = () => state.players.map(player => observe(state, player));
+  const snapshot = () => structuredClone({ state, observations: observations() });
+
+  function step(actions) {
+    if (state.done) throw new Error('Match is complete');
+    if (!Array.isArray(actions) || actions.length !== 10) throw new TypeError('Expected 10 actions');
+    const orders = Array.from(actions, validateAction);
+    const views = observations();
+    const events = [];
+    const damage = new Map();
+    const hit = (attacker, target, amount) => {
+      const hits = damage.get(target) ?? [];
+      hits.push({ attacker, amount });
+      damage.set(target, hits);
+    };
+
+    state.tick += 1;
+    const activePlayers = state.players.filter(alive);
+    for (const [index, player] of state.players.entries()) {
+      if (!alive(player)) {
+        if (state.tick >= player.respawnAt) Object.assign(player, bases[player.team], { hp: 100 });
+        continue;
+      }
+      const action = orders[index];
+      if (action.type === 'move') moveToward(player, action, 5);
+      if (action.type === 'recall' && !views[index].visible.some(unit =>
+        unit.team && distance(player, unit) <= 12)) {
+        Object.assign(player, bases[player.team], { hp: 100 });
+      }
+    }
+
+    for (const [index, player] of state.players.entries()) {
+      const action = orders[index];
+      if (!activePlayers.includes(player) || action.type !== 'attack') continue;
+      const target = views[index].visible.find(unit => unit.id === action.target);
+      if (!target || distance(player, target) > 10) continue;
+      if (target.kind === 'nexus' && state.units.some(unit =>
+        unit.kind === 'tower' && unit.team === target.team && alive(unit))) continue;
+      hit(player, target, 14 + Math.floor(rng() * 5));
+    }
+
+    if (state.tick % 20 === 1) {
+      teams.forEach(team => lanes.forEach((path, lane) => {
+        state.units.push({
+          id: team + '-wave-' + lane + '-' + state.tick, kind: 'minion', hp: 32, team,
+          ...bases[team], lane, waypoint: 1, expiresAt: state.tick + 100,
+        });
+      }));
+    }
+    for (const unit of state.units.filter(alive)) {
+      if (unit.kind !== 'tower' && unit.kind !== 'minion') continue;
+      const target = [...state.units, ...activePlayers].find(candidate =>
+        candidate.team && candidate.team !== unit.team && alive(candidate) &&
+        (candidate.kind === 'minion' || candidate.kind === 'player' ||
+          (unit.kind === 'minion' && candidate.kind === 'tower')) && distance(unit, candidate) <= 9);
+      if (target) {
+        hit(unit, target, unit.kind === 'tower' ? 20 : 5);
+      } else if (unit.kind === 'minion') {
+        const path = unit.team === 'blue' ? lanes[unit.lane] : [...lanes[unit.lane]].reverse();
+        const waypoint = path[unit.waypoint];
+        moveToward(unit, waypoint, 3);
+        if (distance(unit, waypoint) < 0.01 && unit.waypoint < path.length - 1) unit.waypoint += 1;
+      }
+    }
+    for (const [target, hits] of damage) {
+      target.hp = Math.max(0, target.hp - hits.reduce((total, hit) => total + hit.amount, 0));
+      if (alive(target)) continue;
+      if (target.kind === 'player') target.respawnAt = state.tick + 8;
+      const credited = hits.find(({ attacker }) => attacker.kind === 'player')?.attacker;
+      if (credited) {
+        credited.gold += target.kind === 'minion' ? 20 : 75;
+        credited.xp += target.kind === 'minion' ? 10 : 40;
+      }
+      events.push({ tick: state.tick, type: 'defeated', target: target.id, credited: credited?.id ?? null });
+    }
+    state.units = state.units.filter(unit => unit.kind !== 'minion' || (alive(unit) && unit.expiresAt > state.tick));
+    const surviving = state.units.filter(unit => unit.kind === 'nexus' && alive(unit));
+    state.winner = surviving.length === 1 ? surviving[0].team : null;
+    state.done = surviving.length < 2 || state.tick >= maxTicks;
+    const rewards = state.players.map(player => state.winner ? (player.team === state.winner ? 1 : -1) : 0);
+    frames.push({ actions: orders, events });
+    return { ...snapshot(), done: state.done, rewards, events: structuredClone(events) };
+  }
+
+  return {
+    snapshot,
+    step,
+    serializeReplay: () => JSON.stringify({ version: 'abstract-1', seed, maxTicks, frames }),
+  };
+}
+
+export const waitActions = () => Array.from({ length: 10 }, () => ({ ...idle }));

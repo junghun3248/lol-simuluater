@@ -1,0 +1,46 @@
+# MOBA Strategy Lab
+
+A local-first, unofficial 5v5 MOBA strategy self-play simulator and spectator dashboard. **Not** a League of Legends client, bot, or Riot API integration.
+
+## Goals
+- Assign the five roles (top, jungle, mid, bot, support) and configurable role-quest objectives; never prescribe optimal routes, item builds, or rotations.
+- Explore learned macro decisions with a simplified, auditable simulation model and repeated self-play. Do not claim discovered strategies work in the live game without external validation.
+- Watch simulated match states, map positions, role-quest progress, team economy and events in a local browser.
+
+## Start the demo
+Requires Node.js 20+. No API keys or external dependencies are required.
+
+```bash
+node server.mjs
+```
+Open http://localhost:3000. Press Play to run the illustrative mock simulation, or Step to advance one tick. This starter has **no trained AI**; it is a deterministic toy simulator for the visual interface. See `AGENTS.md` for the project goals and `SPEC.md` for the experiment design.
+
+## Headless simulation
+
+Run `npm test` for engine and demo checks. The browser still runs the starter demo. For scripted experiments, import the separate headless engine in Node.js:
+
+```js
+import { createMatch, waitActions } from './src/match.mjs';
+
+const match = createMatch(42, { maxTicks: 1800 });
+const { observations } = match.snapshot();
+const actions = waitActions();
+actions[0] = { type: 'move', x: 28, y: 43 };
+const result = match.step(actions);
+const replay = JSON.parse(match.serializeReplay());
+```
+
+Player order is blue then red, each in top, jungle, mid, bot, support order. Each player supplies one action per tick. Use `wait`, `move` (coordinates from 0 to 100), `attack` (a visible target ID within range), or `recall`. Policies can use their own entry in `observations`. The full `state` is for spectators or evaluation. Replay a match by creating it with the recorded seed and tick cap and applying each frame's actions in order.
+
+### Abstract rules (abstract-1)
+
+- Teams share circular vision. Movement is unobstructed and combat uses range checks with seeded damage variation.
+- Each lane spawns one aggregate minion per side every 20 ticks. Minions automatically move and fight, and expire after 100 ticks. Each side has one tower per lane. All three towers must fall before players can damage that side's nexus.
+- Neutral camps and the river objective are stationary single-spawn targets. Defeating units grants flat gold and experience to the first player contributor in action order. Gold and experience have no spending or leveling effects yet.
+- Recall is immediate when no enemy is nearby. Defeated players respawn at base after eight ticks. Nexus destruction decides the winner, while simultaneous destruction or timeout draws. Agent reward is available only on a win or loss.
+- Patch-calibrated role quests, items, policy evaluation, and training are future work. The example quest JSON serves as reference material for that work.
+
+## Key boundaries
+- Role-quest thresholds and rewards change with patches. The JSON config here uses illustrative placeholders, **not verified live League values**.
+- Do not automate the League client or bypass anti-cheat; do not reuse Riot copyrighted art or imply endorsement.
+- Validate the abstract rules and establish scripted evaluation baselines before using them for training experiments.
