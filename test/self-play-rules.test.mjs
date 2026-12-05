@@ -37,7 +37,7 @@ test('patch quests and spells add no intermediate fitness reward', () => {
   const champion = { id: 'demo', name: 'Demo', hp: 600, attackdamage: 65, armor: 30,
     movespeed: 335, attackrange: 550 };
   const match = createMatch(1, {
-    questMode: true, spellPicks: Array.from({ length: 10 }, () => ['Flash', 'Heal']),
+    questMode: true, spellPicks: Array.from({ length: 10 }, (_, i) => i % 5 === 1 ? ['Smite', 'Heal'] : ['Flash', 'Heal']),
     loadout: { version: '16.23.1', champions: Array(10).fill(champion) },
   });
   const actions = waitActions();
@@ -47,4 +47,19 @@ test('patch quests and spells add no intermediate fitness reward', () => {
   assert.deepEqual(frame.rewards, Array(10).fill(0));
   assert.equal(frame.observations[0].visible.some(unit => unit.id === 'red-nexus'), false);
   assert.equal(frame.observations[0].self.quest.points, 0);
+});
+
+test('ranked role binding rejects lane Smite and requires it in both jungles', () => {
+  const champion = { id: 'demo', name: 'Demo', hp: 600, attackdamage: 65, armor: 30,
+    movespeed: 335, attackrange: 550 };
+  const loadout = { version: '16.23.1', champions: Array(10).fill(champion) };
+  const valid = Array.from({ length: 10 }, (_, i) => i % 5 === 1 ? ['Heal', 'Smite'] : ['Flash', 'Heal']);
+  assert.doesNotThrow(() => createMatch(1, { loadout, spellPicks: valid }));
+  for (const index of valid.keys()) {
+    const spellPicks = structuredClone(valid);
+    spellPicks[index] = index % 5 === 1 ? ['Flash', 'Heal'] : ['Flash', 'Smite'];
+    assert.throws(() => createMatch(1, { loadout, spellPicks }), /Smite is required/);
+  }
+  assert.equal(castSpell({ role: 'mid', spells: [{ id: 'Smite', readyAt: 0 }] },
+    { spell: 'Smite' }, {}, 1), false);
 });

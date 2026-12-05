@@ -1,5 +1,5 @@
 import { advanceQuest, addProgress, laneQuests, questKill } from './quest-rules.mjs';
-import { castSpell, summonerSpells } from './summoner-spells.mjs';
+import { castSpell, legalSpellPicks, summonerSpells } from './summoner-spells.mjs';
 import { makeRng, roles } from './toy-engine.mjs';
 
 const bases = { blue: { x: 8, y: 92 }, red: { x: 92, y: 8 } };
@@ -76,9 +76,10 @@ export function createMatch(seed = 42, { maxTicks = 1800, loadout, questMode = f
     throw new TypeError('Invalid champion loadout');
   }
   if (questMode && !roster) throw new TypeError('Quest mode requires patch champions');
-  if (spellPicks && (!roster || spellPicks.length !== 10 || Array.from(spellPicks).some(picks =>
-    !Array.isArray(picks) || picks.length !== 2 || picks[0] === picks[1] ||
-    picks.some(spell => !Object.hasOwn(summonerSpells, spell))))) throw new TypeError('Invalid spell picks');
+  if (spellPicks && (!roster || !Array.isArray(spellPicks) || spellPicks.length !== 10 ||
+      Array.from(spellPicks).some((picks, index) => !legalSpellPicks(roles[index % roles.length], picks)))) {
+    throw new TypeError('Invalid spell picks: Smite is required in jungle and restricted to that role');
+  }
   const rng = makeRng(seed);
   const state = {
     tick: 0,

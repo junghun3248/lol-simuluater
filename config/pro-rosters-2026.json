@@ -1,0 +1,103 @@
+{
+  "source": "Oracle’s Elixir",
+  "start": "2026-07-22",
+  "end": "2026-12-05",
+  "sourceSha256": "b7f50a3589e54d18a915ed4b851ae99a26e9dc882c5a542455e2415e28477646",
+  "gamesByLeague": {
+    "LCK": 153,
+    "LPL": 221
+  },
+  "gamesByPatch": {
+    "16.14": 87,
+    "16.15": 116,
+    "16.16": 122,
+    "16.17": 49
+  },
+  "ranking": {
+    "top": [
+      {
+        "name": "Rumble",
+        "id": "Rumble",
+        "picks": 99
+      },
+      {
+        "name": "Olaf",
+        "id": "Olaf",
+        "picks": 84
+      },
+      {
+        "name": "Ambessa",
+        "id": "Ambessa",
+        "picks": 81
+      }
+    ],
+    "jng": [
+      {
+        "name": "Jarvan IV",
+        "id": "JarvanIV",
+        "picks": 99
+      },
+      {
+        "name": "Naafiri",
+        "id": "Naafiri",
+        "picks": 93
+      },
+      {
+        "name": "Lee Sin",
+        "id": "LeeSin",
+        "picks": 90
+      }
+    ],
+    "mid": [
+      {
+        "name": "Ryze",
+        "id": "Ryze",
+        "picks": 110
+      },
+      {
+        "name": "Syndra",
+        "id": "Syndra",
+        "picks": 79
+      },
+      {
+        "name": "Orianna",
+        "id": "Orianna",
+        "picks": 65
+      }
+    ],
+    "bot": [
+      {
+        "name": "Ezreal",
+        "id": "Ezreal",
+        "picks": 98
+      },
+      {
+        "name": "Jhin",
+        "id": "Jhin",
+        "picks": 90
+      },
+      {
+        "name": "Lucian",
+        "id": "Lucian",
+        "picks": 70
+      }
+    ],
+    "sup": [
+      {
+        "name": "Karma",
+        "id": "Karma",
+        "picks": 73
+      },
+      {
+        "name": "Seraphine",
+        "id": "Seraphine",
+        "picks": 70
+      },
+      {
+        "name": "Milio",
+        "id": "Milio",
+        "picks": 69
+      }
+    ]
+  }
+}

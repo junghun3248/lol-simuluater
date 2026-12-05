@@ -8,7 +8,16 @@ export const summonerSpells = {
   Smite: { name: '강타', cooldown: 90 },
 };
 
+export const freeSpellChoices = Object.keys(summonerSpells).filter(id => id !== 'Smite');
+
+export function legalSpellPicks(role, picks) {
+  return Array.isArray(picks) && picks.length === 2 && picks[0] !== picks[1] &&
+    Array.from(picks).every(id => Object.hasOwn(summonerSpells, id)) &&
+    picks.includes('Smite') === (role === 'jungle');
+}
+
 export function castSpell(player, action, view, tick, hit) {
+  if (action.spell === 'Smite' && player.role !== 'jungle') return false;
   const spell = player.spells.find(candidate => candidate.id === action.spell);
   if (!spell || spell.readyAt > tick) return false;
   if (spell.id === 'Flash') {

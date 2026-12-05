@@ -1,20 +1,25 @@
 import { readFile } from 'node:fs/promises';
 import { createMatch } from '../src/match.mjs';
-import { makeRng } from '../src/toy-engine.mjs';
-import { summonerSpells } from '../src/summoner-spells.mjs';
+import { makeRng, roles } from '../src/toy-engine.mjs';
+import { freeSpellChoices, summonerSpells } from '../src/summoner-spells.mjs';
 import patch from '../config/kr-patch.json' with { type: 'json' };
+import pro from '../config/pro-rosters-2026.json' with { type: 'json' };
 
-const [generations = 8, firstSeed = 31001] = process.argv.slice(2).map(Number);
+const [generations = 8, firstSeed = 31001] = process.argv.slice(2, 4).map(Number);
+const rosterChoice = process.argv[4] ?? 'baseline';
+const proRank = { 'pro-1': 0, 'pro-2': 1, 'pro-3': 2 };
 if (!Number.isInteger(generations) || generations < 1 || generations > 200 ||
-    !Number.isInteger(firstSeed) || firstSeed < 1 || firstSeed > 0xffffffff - 10000) {
-  throw new RangeError('Usage: node experiments/nexus-self-play.mjs [generations] [first-seed]');
+    !Number.isInteger(firstSeed) || firstSeed < 1 || firstSeed > 0xffffffff - 10000 ||
+    (rosterChoice !== 'baseline' && !Object.hasOwn(proRank, rosterChoice))) {
+  throw new RangeError('Usage: node experiments/nexus-self-play.mjs [generations] [first-seed] [baseline|pro-1|pro-2|pro-3]');
 }
 const rng = makeRng(firstSeed);
 const names = Object.keys(summonerSpells);
 const kinds = ['player', 'tower', 'nexus', 'minion', 'camp', 'objective'];
 const randomOf = list => list[Math.floor(rng() * list.length)];
 const signed = () => 2 * rng() - 1;
-const rosterIds = ['Garen', 'Warwick', 'Annie', 'Ashe', 'Leona'];
+const rosterIds = rosterChoice === 'baseline' ? ['Garen', 'Warwick', 'Annie', 'Ashe', 'Leona'] :
+  ['top', 'jng', 'mid', 'bot', 'sup'].map(role => pro.ranking[role][proRank[rosterChoice]].id);
 const { data } = JSON.parse(await readFile(new URL('../.patch-cache/' + patch.version + '/championFull.json', import.meta.url)));
 const champions = [...rosterIds, ...rosterIds].map(id => {
   const { name, stats } = data[id];
@@ -22,15 +27,17 @@ const champions = [...rosterIds, ...rosterIds].map(id => {
   return { id, name, hp, attackdamage, armor, movespeed, attackrange };
 });
 const loadout = { version: patch.version, champions };
-const fresh = () => Array.from({ length: 5 }, () => {
-  const first = randomOf(names);
-  return { weights: Array.from({ length: 26 }, signed), spells: [first, randomOf(names.filter(name => name !== first))] };
+const fresh = () => roles.map(role => {
+  const first = role === 'jungle' ? 'Smite' : randomOf(freeSpellChoices);
+  const second = randomOf(freeSpellChoices.filter(name => name !== first));
+  return { weights: Array.from({ length: 26 }, signed), spells: [first, second] };
 });
 const mutate = policy => policy.map(gene => {
   const spells = [...gene.spells];
   if (rng() < 0.35) {
-    const index = Math.floor(rng() * 2);
-    spells[index] = randomOf(names.filter(name => !spells.includes(name)));
+    const mutableSlots = spells.flatMap((spell, index) => spell === 'Smite' ? [] : [index]);
+    const index = randomOf(mutableSlots);
+    spells[index] = randomOf(freeSpellChoices.filter(name => !spells.includes(name)));
   }
   return { spells, weights: gene.weights.map(weight => weight + 0.65 * signed()) };
 });
@@ -100,16 +107,26 @@ function play(seed, blue, red) {
   });
   let frame = match.snapshot();
   const casts = {};
+  const teamStats = { blue: { championKills: 0, towers: 0 }, red: { championKills: 0, towers: 0 } };
   while (!frame.state.done) {
     frame = match.step(frame.observations.map((view, index) => decide(view, genes[index], noise)));
     for (const event of frame.events) {
+      if (event.type === 'defeated') {
+        const creditedSide = event.credited?.split('-')[0];
+        if (creditedSide && frame.state.players.some(player => player.id === event.target)) {
+          teamStats[creditedSide].championKills++;
+        }
+        if (/^(blue|red)-tower-/.test(event.target)) {
+          teamStats[event.target.startsWith('blue-') ? 'red' : 'blue'].towers++;
+        }
+      }
       if (event.type !== 'spell') continue;
       const key = event.player + ':' + event.spell;
       casts[key] = (casts[key] ?? 0) + 1;
     }
   }
   return {
-    seed, winner: frame.state.winner, ticks: frame.state.tick, casts,
+    seed, winner: frame.state.winner, ticks: frame.state.tick, casts, teamStats,
     players: frame.state.players.map(({ id, quest, spells }) => ({ id, quest, spells: spells.map(spell => spell.id) })),
   };
 }
@@ -152,5 +169,5 @@ for (let offset = 0; offset < 12; offset++) {
   print({ phase: 'evaluation', variant: 'selected', ...pairing(seed, current, founding) });
   print({ phase: 'evaluation', variant: 'rerolledSpells', ...pairing(seed, alternative, founding) });
 }
-print({ phase: 'loadouts', roster: rosterIds, selected: current.map(gene => gene.spells),
+print({ phase: 'loadouts', rosterChoice, roster: rosterIds, selected: current.map(gene => gene.spells),
   rerolledSpells: alternative.map(gene => gene.spells) });
