@@ -1,5 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { createMatch } from '../src/match.mjs';
+import { combatCatalog } from '../src/rift-progression.mjs';
+import { mapUnit } from '../src/rift-26-23.mjs';
 import { makeRng, roles } from '../src/toy-engine.mjs';
 import { freeSpellChoices, summonerSpells } from '../src/summoner-spells.mjs';
 import patch from '../config/kr-patch.json' with { type: 'json' };
@@ -29,13 +31,15 @@ const champions = [...rosterIds, ...rosterIds].map(id => {
   const { name, stats } = data[id];
   const { hp, attackdamage, armor, movespeed, attackrange, attackspeed, hpregen } = stats;
   return { id, name, hp, attackdamage, armor, movespeed, attackrange,
-    ...(riftRules && { attackspeed, hpregen }) };
+    ...(riftRules && stats) };
 });
-const loadout = { version: patch.version, champions };
+const itemData = riftRules ? JSON.parse(await readFile(new URL('../.patch-cache/' + patch.version + '/item.json', import.meta.url))).data : null;
+const catalog = riftRules ? combatCatalog(data, itemData) : null;
+const loadout = { version: patch.version, champions, ...(catalog && { catalog }) };
 const fresh = () => roles.map(role => {
   const first = role === 'jungle' ? 'Smite' : randomOf(freeSpellChoices);
   const second = randomOf(freeSpellChoices.filter(name => name !== first));
-  return { weights: Array.from({ length: 26 }, signed), spells: [first, second] };
+  return { weights: Array.from({ length: riftRules ? 32 : 26 }, signed), spells: [first, second] };
 });
 const mutate = policy => policy.map(gene => {
   const spells = [...gene.spells];
@@ -73,11 +77,21 @@ function decide({ tick, self, visible }, gene, noise) {
   directions.forEach(point => consider({ type: 'move', ...point },
     weights[3] + weights[4] * side * (point.x - self.x) / 16 +
     weights[5] * side * (point.y - self.y) / 16 + weights[6] * progress));
+  if (catalog && Math.hypot(self.x - (self.team === 'blue' ? 8 : 92), self.y - (self.team === 'blue' ? 92 : 8)) <= 3
+      && self.items.length < 6) {
+    Object.entries(catalog.items).forEach(([id, item], index) => {
+      if (self.gold >= item.cost) consider({ type: 'buy', item: id }, weights[26 + index]);
+    });
+  }
   for (const target of visible) {
     const kind = kinds.indexOf(target.kind === 'inhibitor' ? 'tower' : target.kind);
     if (kind < 0) continue;
     const range = distance(target);
     const attack = range <= self.range;
+    if (self.skill && self.mana >= self.skill.cost && (self.skillReadyAt ?? 0) <= tick &&
+        !['tower', 'nexus', 'inhibitor'].includes(target.kind) && range <= self.skill.range / mapUnit) {
+      consider({ type: 'ability', target: target.id }, weights[31] + weights[7 + kind] + weights[15] * range / 20);
+    }
     if (range >= 1 || attack) {
       const action = attack ? { type: 'attack', target: target.id } : { type: 'move', x: target.x, y: target.y };
       consider(action, weights[7 + kind] + weights[13 + Number(attack)] +
@@ -112,13 +126,18 @@ function play(seed, blue, red, leg) {
   });
   let frame = match.snapshot();
   const casts = {};
+  const purchases = {};
+  const championCasts = {};
   const teamStats = { blue: { championKills: 0, towers: 0 }, red: { championKills: 0, towers: 0 } };
   while (!frame.state.done) {
     frame = match.step(frame.observations.map((view, index) => decide(view, genes[index], noise)));
     if (maxTicks === null && frame.state.tick % 1000 === 0) {
       const structures = frame.state.units.filter(unit => unit.kind === 'nexus' || unit.kind === 'tower')
         .map(({ id, hp }) => [id, hp]);
-      process.stderr.write(JSON.stringify({ rosterChoice, seed, leg, tick: frame.state.tick, structures }) + '\n');
+      process.stderr.write(JSON.stringify({ rosterChoice, seed, leg, tick: frame.state.tick, structures, purchases, championCasts,
+        levels: frame.state.players.map(player => player.level),
+        monsters: frame.state.units.filter(unit => unit.team === null && unit.hp > 0)
+          .map(({ id, hp, maxHp, level, aggro }) => ({ id, hp, maxHp, level, aggro })) }) + '\n');
     }
     for (const event of frame.events) {
       if (event.type === 'defeated') {
@@ -130,14 +149,19 @@ function play(seed, blue, red, leg) {
           teamStats[event.target.startsWith('blue-') ? 'red' : 'blue'].towers++;
         }
       }
+      if (event.type === 'purchase' || event.type === 'ability') {
+        const counter = event.type === 'purchase' ? purchases : championCasts;
+        const key = event.player + ':' + (event.item ?? event.ability);
+        counter[key] = (counter[key] ?? 0) + 1;
+      }
       if (event.type !== 'spell') continue;
       const key = event.player + ':' + event.spell;
       casts[key] = (casts[key] ?? 0) + 1;
     }
   }
   return {
-    ...(riftRules && { rules: 'rift-26.23-partial' }), seed, winner: frame.state.winner, ticks: frame.state.tick, casts, teamStats,
-    players: frame.state.players.map(({ id, quest, spells }) => ({ id, quest, spells: spells.map(spell => spell.id) })),
+    ...(riftRules && { rules: 'rift-26.23-progression' }), seed, winner: frame.state.winner, ticks: frame.state.tick, casts, teamStats, ...(riftRules && { purchases, championCasts }),
+    players: frame.state.players.map(({ id, quest, spells, level, items }) => ({ id, quest, ...(riftRules && { level, items }), spells: spells.map(spell => spell.id) })),
   };
 }
 

@@ -7,13 +7,13 @@ const towerStats = {
   nexus: { hp: 3500, armor: 60, attackDamage: 165 },
 };
 const neutrals = [
-  { id: 'blue-sentinel', kind: 'camp', hp: 2300, armor: 42, x: 28, y: 54, spawnAt: 55, respawn: 300 },
-  { id: 'red-brambleback', kind: 'camp', hp: 2300, armor: 42, x: 72, y: 46, spawnAt: 55, respawn: 300 },
-  { id: 'infernal-drake', kind: 'objective', hp: 5106.25, armor: 65.6, x: 62, y: 62, spawnAt: 300, respawn: 300 },
-  ...[0, 1, 2].map((index) => ({ id: 'voidgrub-' + index, kind: 'objective', hp: 2269, armor: 72.76,
+  { id: 'blue-sentinel', kind: 'camp', hp: 2300, maxLevelHp: 6210, minLevel: 1, armor: 42, mr: 42, attackDamage: 66, attackSpeed: 0.493, attackRange: 150, leashRange: 650, x: 28, y: 54, spawnAt: 55, respawn: 300 },
+  { id: 'red-brambleback', kind: 'camp', hp: 2300, maxLevelHp: 6210, minLevel: 1, armor: 42, mr: 42, attackDamage: 66, attackSpeed: 0.493, attackRange: 150, leashRange: 650, x: 72, y: 46, spawnAt: 55, respawn: 300 },
+  { id: 'infernal-drake', kind: 'objective', hp: 5106.25, maxLevelHp: 10000, minLevel: 6, armor: 65.6, mr: 47.8, attackDamage: 70, attackSpeed: 0.5, attackRange: 500, leashRange: 1100, x: 62, y: 62, spawnAt: 300, respawn: 300 },
+  ...[0, 1, 2].map((index) => ({ id: 'voidgrub-' + index, kind: 'objective', hp: 2269, maxLevelHp: 4700, minLevel: 7, armor: 72.76, mr: 51.38, attackDamage: 21.69, attackSpeed: 0.5, attackRange: 500, leashRange: 1000,
     x: 35 + index * 3, y: 38, spawnAt: 480, despawnAt: 885 })),
-  { id: 'rift-herald', kind: 'objective', hp: 11718, armor: 87.92, x: 38, y: 38, spawnAt: 900, despawnAt: 1185 },
-  { id: 'baron-nashor', kind: 'objective', hp: 17791.75, armor: 104.2, x: 38, y: 38, spawnAt: 1200, respawn: 360 },
+  { id: 'rift-herald', kind: 'objective', hp: 11718, maxLevelHp: 18900, minLevel: 9, armor: 87.92, mr: 58.96, attackDamage: 99.5, attackSpeed: 0.4, attackRange: 250, leashRange: 1200, x: 38, y: 38, spawnAt: 900, despawnAt: 1185 },
+  { id: 'baron-nashor', kind: 'objective', hp: 17791.75, maxLevelHp: 19190, minLevel: 11, armor: 104.2, mr: 67.1, attackDamage: 350.5, attackSpeed: 0.625, attackRange: 955, leashRange: 1300, x: 38, y: 38, spawnAt: 1200, respawn: 360 },
 ];
 
 export function physicalDamage(raw, armor, penetration = 0) {
@@ -45,7 +45,8 @@ export function riftUnits(bases, lanes) {
       ...[-1, 1].map(offset => tower(team, 'nexus', 'nexus-' + offset,
         { x: base.x + 3 + offset * 2, y: base.y - 3 + offset * 2 })),
     ];
-  }).concat(neutrals.map(unit => ({ ...unit, hp: 0, maxHp: unit.hp, team: null })));
+  }).concat(neutrals.map(unit => ({ ...unit, hp: 0, maxHp: unit.hp, baseHp: unit.hp, team: null,
+    range: unit.attackRange / mapUnit, leash: unit.leashRange / mapUnit, homeX: unit.x, homeY: unit.y })));
 }
 
 export function structureProtected(unit, units) {
@@ -61,11 +62,17 @@ export function structureProtected(unit, units) {
   return false;
 }
 
-export function advanceRiftUnits(units, tick) {
+export function advanceRiftUnits(units, tick, players = []) {
+  const average = players.length ? Math.ceil(players.reduce((sum, player) => sum + player.level, 0) / players.length) : 1;
   for (const unit of units) {
-    if (unit.spawnAt === tick) unit.hp = unit.maxHp;
+    if (unit.team === null && (unit.spawnAt === tick || unit.respawnAt === tick)) {
+      unit.level = Math.min(18, Math.max(unit.minLevel, average));
+      const fraction = (unit.level - unit.minLevel) / (18 - unit.minLevel);
+      unit.maxHp = unit.baseHp + (unit.maxLevelHp - unit.baseHp) * fraction;
+      Object.assign(unit, { hp: unit.maxHp, aggro: null, x: unit.homeX, y: unit.homeY, nextShot: 0 });
+    }
     if (unit.despawnAt === tick) unit.hp = 0;
-    if (unit.respawnAt === tick) unit.hp = unit.maxHp * (unit.tier === 'nexus' ? 0.4 : 1);
+    if (unit.team !== null && unit.respawnAt === tick) unit.hp = unit.maxHp * (unit.tier === 'nexus' ? 0.4 : 1);
     if (unit.hp <= 0 || unit.hp >= unit.maxHp) continue;
     if (unit.kind === 'inhibitor') unit.hp = Math.min(unit.maxHp, unit.hp + 15);
     const tiers = unit.tier === 'nexus' ? [0.4, 0.7, 1] : unit.tier === 'inhibitor' ? [0.3, 0.75, 1] : null;
