@@ -1,5 +1,5 @@
 import { advanceQuest, addProgress, laneQuests, questKill } from './quest-rules.mjs';
-import { castSpell, legalSpellPicks, summonerSpells } from './summoner-spells.mjs';
+import { advanceTeleport, castSpell, legalSpellPicks, summonerSpells } from './summoner-spells.mjs';
 import { advanceRiftUnits, mapUnit, physicalDamage, riftUnits, structureProtected } from './rift-26-23.mjs';
 import { buyComponent, castChampionSkill, refreshChampion } from './rift-progression.mjs';
 import { humanProxy, limitMovement } from './mechanical-limits.mjs';
@@ -83,7 +83,7 @@ export function createMatch(seed = 42, { maxTicks = 1800, loadout, questMode = f
   if (riftRules && (!roster || maxTicks !== null)) throw new TypeError('Rift rules require a patch roster and no tick limit');
   if (questMode && !roster) throw new TypeError('Quest mode requires patch champions');
   if (spellPicks && (!roster || !Array.isArray(spellPicks) || spellPicks.length !== 10 ||
-      Array.from(spellPicks).some((picks, index) => !legalSpellPicks(roles[index % roles.length], picks)))) {
+      Array.from(spellPicks).some((picks, index) => (!legalSpellPicks(roles[index % roles.length], picks) || (!riftRules && picks.includes('Teleport')))))) {
     throw new TypeError('Invalid spell picks: Smite is required in jungle and restricted to that role');
   }
   if (mechanicalProfile !== null && (!riftRules || mechanicalProfile !== humanProxy.id)) {
@@ -150,6 +150,7 @@ export function createMatch(seed = 42, { maxTicks = 1800, loadout, questMode = f
 
     state.tick += 1;
     const activePlayers = state.players.filter(alive);
+    const teleporting = new Set();
     for (const [index, player] of state.players.entries()) {
       if (!alive(player)) {
         if (state.tick >= player.respawnAt) {
@@ -159,6 +160,12 @@ export function createMatch(seed = 42, { maxTicks = 1800, loadout, questMode = f
         continue;
       }
       const action = orders[index];
+      if (riftRules && player.teleport) {
+        teleporting.add(player);
+        const event = advanceTeleport(player, state.tick, views[index].allies);
+        if (event) events.push({ tick: state.tick, ...event });
+        continue;
+      }
       if (limits && action.type !== 'attack') delete player.windup;
       if (riftRules) {
         if (state.tick >= 65) player.gold += 2.04;
@@ -188,7 +195,7 @@ export function createMatch(seed = 42, { maxTicks = 1800, loadout, questMode = f
 
     for (const [index, player] of state.players.entries()) {
       const action = orders[index];
-      if (!activePlayers.includes(player) || !['attack', 'ability'].includes(action.type)) continue;
+      if (!activePlayers.includes(player) || teleporting.has(player) || !['attack', 'ability'].includes(action.type)) continue;
       const target = views[index].visible.find(unit => unit.id === action.target);
       if (action.type === 'ability') {
         if (riftRules && castChampionSkill(player, target, views[index].visible, state.tick, mapUnit, hit)) {
@@ -299,6 +306,7 @@ export function createMatch(seed = 42, { maxTicks = 1800, loadout, questMode = f
       if (alive(target)) continue;
       if (target.kind === 'player') {
         target.respawnAt = state.tick + (riftRules ? 10 : 8);
+        delete target.teleport;
         if (limits) {
           const index = state.players.indexOf(target);
           for (const queued of queuedOrders) queued[index] = idle;
