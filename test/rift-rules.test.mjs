@@ -47,3 +47,28 @@ test('rift games reject tick caps and spawn full early minion waves at 30 second
   assert.equal(match.snapshot().state.units.filter(unit => unit.kind === 'minion').length, 0);
   assert.equal(match.step(waitActions()).state.units.filter(unit => unit.kind === 'minion').length, 36);
 });
+
+test('rift mode ends on an actual nexus kill after opening one lane', () => {
+  const champion = { id: 'fixture', name: 'Fixture', hp: 100000, attackdamage: 20000, armor: 30,
+    movespeed: 500, attackrange: 650, attackspeed: 1 };
+  const loadout = { version: '16.23.1', champions: Array(10).fill(champion) };
+  const match = createMatch(42, { loadout, riftRules: true, maxTicks: null });
+  const route = ['red-tower-outer-1', 'red-tower-inner-1', 'red-tower-inhibitor-1',
+    'red-inhibitor-1', 'red-tower-nexus--1', 'red-tower-nexus-1', 'red-nexus'];
+  let frame = match.snapshot();
+  for (const id of route) {
+    for (let attempt = 0; attempt < 55 && frame.state.units.find(unit => unit.id === id).hp > 0; attempt++) {
+      const target = frame.state.units.find(unit => unit.id === id);
+      const player = frame.state.players[0];
+      const orders = waitActions();
+      orders[0] = Math.hypot(player.x - target.x, player.y - target.y) <= player.range
+        ? { type: 'attack', target: id } : { type: 'move', x: target.x, y: target.y };
+      frame = match.step(orders);
+      if (id !== 'red-nexus') assert.equal(frame.state.done, false);
+    }
+    assert.equal(frame.state.units.find(unit => unit.id === id).hp, 0, id);
+  }
+  assert.equal(frame.state.done, true);
+  assert.equal(frame.state.winner, 'blue');
+  assert.equal(frame.rewards[0], 1);
+});
