@@ -1,5 +1,6 @@
 import { advanceQuest, addProgress, laneQuests, questKill } from './quest-rules.mjs';
 import { castSpell, legalSpellPicks, summonerSpells } from './summoner-spells.mjs';
+import { advanceRiftUnits, mapUnit, physicalDamage, riftUnits, structureProtected } from './rift-26-23.mjs';
 import { makeRng, roles } from './toy-engine.mjs';
 
 const bases = { blue: { x: 8, y: 92 }, red: { x: 92, y: 8 } };
@@ -64,9 +65,9 @@ function validateAction(action) {
   throw new TypeError('Invalid action');
 }
 
-export function createMatch(seed = 42, { maxTicks = 1800, loadout, questMode = false, spellPicks } = {}) {
+export function createMatch(seed = 42, { maxTicks = 1800, loadout, questMode = false, spellPicks, recordReplay = true, riftRules = false } = {}) {
   if (!Number.isInteger(seed) || seed < 1 || seed > 0xffffffff) throw new RangeError('Invalid seed');
-  if (!Number.isSafeInteger(maxTicks) || maxTicks < 1) throw new RangeError('Invalid maxTicks');
+  if (maxTicks !== null && (!Number.isSafeInteger(maxTicks) || maxTicks < 1)) throw new RangeError('Invalid maxTicks');
   const roster = loadout && structuredClone(loadout);
   if (roster && (typeof roster.version !== 'string' || !Array.isArray(roster.champions) ||
       roster.champions.length !== 10 || Array.from(roster.champions).some(champion =>
@@ -75,6 +76,7 @@ export function createMatch(seed = 42, { maxTicks = 1800, loadout, questMode = f
           Number.isFinite(champion[field]) && champion[field] > 0)))) {
     throw new TypeError('Invalid champion loadout');
   }
+  if (riftRules && (!roster || maxTicks !== null)) throw new TypeError('Rift rules require a patch roster and no tick limit');
   if (questMode && !roster) throw new TypeError('Quest mode requires patch champions');
   if (spellPicks && (!roster || !Array.isArray(spellPicks) || spellPicks.length !== 10 ||
       Array.from(spellPicks).some((picks, index) => !legalSpellPicks(roles[index % roles.length], picks)))) {
@@ -92,12 +94,12 @@ export function createMatch(seed = 42, { maxTicks = 1800, loadout, questMode = f
         hp: champion?.hp ?? 100, gold: 500, xp: 0, respawnAt: 0,
         ...(questMode && laneQuests[role] && { quest: { points: 0, target: laneQuests[role].target, completedAt: null, roam: 0 } }),
         ...(spellPicks && { spells: spellPicks[side * 5 + index].map(id => ({ id, readyAt: 0 })) }),
-        ...(champion && { champion, maxHp: champion.hp, range: 5 + champion.attackrange / 130 }),
+        ...(champion && { champion, maxHp: champion.hp, range: riftRules ? (champion.attackrange + 110) / mapUnit : 5 + champion.attackrange / 130 }),
       };
     })),
-    units: initialUnits(questMode),
+    units: riftRules ? riftUnits(bases, lanes) : initialUnits(questMode),
   };
-  const frames = [];
+  const frames = recordReplay ? [] : null;
   const observations = () => state.players.map(player => observe(state, player));
   const snapshot = () => structuredClone({ state, observations: observations() });
 
@@ -105,11 +107,18 @@ export function createMatch(seed = 42, { maxTicks = 1800, loadout, questMode = f
     if (state.done) throw new Error('Match is complete');
     if (!Array.isArray(actions) || actions.length !== 10) throw new TypeError('Expected 10 actions');
     const orders = Array.from(actions, validateAction);
+    if (riftRules) advanceRiftUnits(state.units, state.tick + 1);
     const views = observations();
     const events = [];
     const damage = new Map();
     const hit = (attacker, target, amount, trueDamage = false) => {
-      if (target.champion && !trueDamage) {
+      if (riftRules && !trueDamage) {
+        const armor = target.champion?.armor ?? target.armor ?? 0;
+        const hasWave = target.kind !== 'tower' || state.units.some(unit =>
+          alive(unit) && unit.kind === 'minion' && unit.team === attacker.team &&
+          distance(unit, target) <= 900 / mapUnit);
+        amount = physicalDamage(amount, armor, attacker.kind === 'tower' ? 0.3 : 0) * (hasWave ? 1 : 0.2);
+      } else if (target.champion && !trueDamage) {
         const rawDamage = attacker.kind === 'player' ? amount : amount * 5;
         amount = rawDamage * 100 / (100 + target.champion.armor);
       }
@@ -126,9 +135,12 @@ export function createMatch(seed = 42, { maxTicks = 1800, loadout, questMode = f
         continue;
       }
       const action = orders[index];
+      if (riftRules && player.champion.hpregen) {
+        player.hp = Math.min(player.maxHp, player.hp + player.champion.hpregen / 5);
+      }
       if (action.type === 'move') moveToward(player, action,
-        (player.champion ? player.champion.movespeed / 67 : 5) * (player.ghostUntil > state.tick ? 1.24 : 1));
-      if (action.type === 'spell' && player.spells && castSpell(player, action, views[index], state.tick, hit)) {
+        (player.champion ? player.champion.movespeed / (riftRules ? mapUnit : 67) : 5) * (player.ghostUntil > state.tick ? 1.24 : 1));
+      if (action.type === 'spell' && player.spells && castSpell(player, action, views[index], state.tick, hit, riftRules)) {
         events.push({ tick: state.tick, type: 'spell', player: player.id, spell: action.spell });
       }
       if (questMode) advanceQuest(player, state.tick);
@@ -143,6 +155,15 @@ export function createMatch(seed = 42, { maxTicks = 1800, loadout, questMode = f
       if (!activePlayers.includes(player) || action.type !== 'attack') continue;
       const target = views[index].visible.find(unit => unit.id === action.target);
       if (!target || distance(player, target) > (player.range ?? 10)) continue;
+      if (riftRules) {
+        if (structureProtected(target, state.units) || (player.nextAttack ?? 0) > state.tick) continue;
+        player.nextAttack = Math.max(state.tick - 0.999, player.nextAttack ?? state.tick) +
+          1 / (player.champion.attackspeed ?? 0.625);
+        const amount = player.champion.attackdamage;
+        const meleeBonus = target.kind === 'tower' && player.champion.attackrange < 300 ? 1.2 : 1;
+        hit(player, target, amount * meleeBonus);
+        continue;
+      }
       if (target.kind === 'nexus' && state.units.some(unit =>
         unit.kind === 'tower' && unit.team === target.team && alive(unit))) continue;
       const damageRoll = 14 + Math.floor(rng() * 5);
@@ -151,26 +172,39 @@ export function createMatch(seed = 42, { maxTicks = 1800, loadout, questMode = f
       hit(player, target, baseDamage !== undefined && target.kind !== 'player' ? amount / 4 : amount);
     }
 
-    if (state.tick % 20 === 1) {
+    if (riftRules ? state.tick % 30 === 0 : state.tick % 20 === 1) {
       teams.forEach(team => lanes.forEach((path, lane) => {
-        state.units.push({
-          id: team + '-wave-' + lane + '-' + state.tick, kind: 'minion', hp: 32, team,
-          ...bases[team], lane, waypoint: 1, expiresAt: state.tick + 100,
+        const wave = riftRules ? [465, 465, 465, 284, 284, 284] : [32];
+        wave.forEach((hp, index) => {
+          state.units.push({
+            id: team + '-wave-' + lane + '-' + state.tick + (riftRules ? '-' + index : ''),
+            kind: 'minion', hp, team, ...bases[team], lane, waypoint: 1,
+            expiresAt: state.tick + (riftRules ? 180 : 100),
+            ...(riftRules && { attackDamage: index < 3 ? 12 : 24, range: index < 3 ? 1.1 : 4 }),
+          });
         });
       }));
     }
+    const combatants = [...state.units, ...activePlayers];
     for (const unit of state.units.filter(alive)) {
       if (unit.kind !== 'tower' && unit.kind !== 'minion') continue;
-      const target = [...state.units, ...activePlayers].find(candidate =>
+      const target = combatants.find(candidate =>
         candidate.team && candidate.team !== unit.team && alive(candidate) &&
         (candidate.kind === 'minion' || candidate.kind === 'player' ||
-          (unit.kind === 'minion' && candidate.kind === 'tower')) && distance(unit, candidate) <= 9);
+          (unit.kind === 'minion' && (candidate.kind === 'tower' ||
+            (riftRules && ['inhibitor', 'nexus'].includes(candidate.kind))))) &&
+        (!riftRules || !structureProtected(candidate, state.units)) &&
+        distance(unit, candidate) <= (riftRules ? (unit.range ?? 750 / mapUnit) : 9));
       if (target) {
-        hit(unit, target, unit.kind === 'tower' ? 20 : 5);
+        if (riftRules) {
+          if (unit.kind === 'tower' && (unit.nextShot ?? 0) > state.tick) continue;
+          if (unit.kind === 'tower') unit.nextShot = Math.max(state.tick - 0.999, unit.nextShot ?? state.tick) + 1.2;
+          hit(unit, target, unit.attackDamage);
+        } else hit(unit, target, unit.kind === 'tower' ? 20 : 5);
       } else if (unit.kind === 'minion') {
         const path = unit.team === 'blue' ? lanes[unit.lane] : [...lanes[unit.lane]].reverse();
         const waypoint = path[unit.waypoint];
-        moveToward(unit, waypoint, 3);
+        moveToward(unit, waypoint, riftRules ? 325 / mapUnit : 3);
         if (distance(unit, waypoint) < 0.01 && unit.waypoint < path.length - 1) unit.waypoint += 1;
       }
     }
@@ -190,7 +224,12 @@ export function createMatch(seed = 42, { maxTicks = 1800, loadout, questMode = f
       }
       target.hp = Math.max(0, target.hp - total);
       if (alive(target)) continue;
-      if (target.kind === 'player') target.respawnAt = state.tick + 8;
+      if (target.kind === 'player') target.respawnAt = state.tick + (riftRules ? 10 : 8);
+      if (riftRules) {
+        if (target.respawn) target.respawnAt = state.tick + target.respawn;
+        if (target.tier === 'nexus') target.respawnAt = state.tick + 180;
+        if (target.kind === 'inhibitor') target.respawnAt = state.tick + 300;
+      }
       const credited = hits.find(({ attacker }) => attacker.kind === 'player')?.attacker;
       if (credited) {
         credited.gold += target.kind === 'minion' ? 20 : 75;
@@ -203,20 +242,24 @@ export function createMatch(seed = 42, { maxTicks = 1800, loadout, questMode = f
         }
       }
       events.push({ tick: state.tick, type: 'defeated', target: target.id, credited: credited?.id ?? null });
+      if (riftRules && target.kind === 'nexus') break;
     }
     state.units = state.units.filter(unit => unit.kind !== 'minion' || (alive(unit) && unit.expiresAt > state.tick));
     const surviving = state.units.filter(unit => unit.kind === 'nexus' && alive(unit));
     state.winner = surviving.length === 1 ? surviving[0].team : null;
-    state.done = surviving.length < 2 || state.tick >= maxTicks;
+    state.done = surviving.length < 2 || (maxTicks !== null && state.tick >= maxTicks);
     const rewards = state.players.map(player => state.winner ? (player.team === state.winner ? 1 : -1) : 0);
-    frames.push({ actions: orders, events });
+    frames?.push({ actions: orders, events });
     return { ...snapshot(), done: state.done, rewards, events: structuredClone(events) };
   }
 
   return {
     snapshot,
     step,
-    serializeReplay: () => JSON.stringify({ version: roster ? 'abstract-1-champion-stats' : 'abstract-1', seed, maxTicks, ...(roster && { loadout: roster }), ...(questMode && { questMode }), ...(spellPicks && { spellPicks }), frames }),
+    serializeReplay: () => {
+      if (!frames) throw new Error('Replay recording is disabled');
+      return JSON.stringify({ version: roster ? 'abstract-1-champion-stats' : 'abstract-1', seed, maxTicks, ...(roster && { loadout: roster }), ...(questMode && { questMode }), ...(riftRules && { riftRules }), ...(spellPicks && { spellPicks }), frames });
+    },
   };
 }
 

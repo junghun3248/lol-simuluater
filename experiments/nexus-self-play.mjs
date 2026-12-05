@@ -7,11 +7,15 @@ import pro from '../config/pro-rosters-2026.json' with { type: 'json' };
 
 const [generations = 8, firstSeed = 31001] = process.argv.slice(2, 4).map(Number);
 const rosterChoice = process.argv[4] ?? 'baseline';
+const cap = process.argv[5] ?? 'none';
+const maxTicks = cap === 'none' ? null : Number(cap);
+const riftRules = maxTicks === null;
 const proRank = { 'pro-1': 0, 'pro-2': 1, 'pro-3': 2 };
 if (!Number.isInteger(generations) || generations < 1 || generations > 200 ||
     !Number.isInteger(firstSeed) || firstSeed < 1 || firstSeed > 0xffffffff - 10000 ||
-    (rosterChoice !== 'baseline' && !Object.hasOwn(proRank, rosterChoice))) {
-  throw new RangeError('Usage: node experiments/nexus-self-play.mjs [generations] [first-seed] [baseline|pro-1|pro-2|pro-3]');
+    (rosterChoice !== 'baseline' && !Object.hasOwn(proRank, rosterChoice)) ||
+    (maxTicks !== null && (!Number.isSafeInteger(maxTicks) || maxTicks < 1))) {
+  throw new RangeError('Usage: node experiments/nexus-self-play.mjs [generations] [first-seed] [baseline|pro-1|pro-2|pro-3] [max-ticks|none]');
 }
 const rng = makeRng(firstSeed);
 const names = Object.keys(summonerSpells);
@@ -23,8 +27,9 @@ const rosterIds = rosterChoice === 'baseline' ? ['Garen', 'Warwick', 'Annie', 'A
 const { data } = JSON.parse(await readFile(new URL('../.patch-cache/' + patch.version + '/championFull.json', import.meta.url)));
 const champions = [...rosterIds, ...rosterIds].map(id => {
   const { name, stats } = data[id];
-  const { hp, attackdamage, armor, movespeed, attackrange } = stats;
-  return { id, name, hp, attackdamage, armor, movespeed, attackrange };
+  const { hp, attackdamage, armor, movespeed, attackrange, attackspeed, hpregen } = stats;
+  return { id, name, hp, attackdamage, armor, movespeed, attackrange,
+    ...(riftRules && { attackspeed, hpregen }) };
 });
 const loadout = { version: patch.version, champions };
 const fresh = () => roles.map(role => {
@@ -69,7 +74,7 @@ function decide({ tick, self, visible }, gene, noise) {
     weights[3] + weights[4] * side * (point.x - self.x) / 16 +
     weights[5] * side * (point.y - self.y) / 16 + weights[6] * progress));
   for (const target of visible) {
-    const kind = kinds.indexOf(target.kind);
+    const kind = kinds.indexOf(target.kind === 'inhibitor' ? 'tower' : target.kind);
     if (kind < 0) continue;
     const range = distance(target);
     const attack = range <= self.range;
@@ -99,17 +104,22 @@ function decide({ tick, self, visible }, gene, noise) {
   return best;
 }
 
-function play(seed, blue, red) {
+function play(seed, blue, red, leg) {
   const genes = [...blue, ...red];
   const noise = makeRng(seed ^ 0xc1a0);
   const match = createMatch(seed, {
-    loadout, spellPicks: genes.map(gene => gene.spells), questMode: true, maxTicks: 1200,
+    loadout, spellPicks: genes.map(gene => gene.spells), questMode: true, maxTicks, recordReplay: false, riftRules,
   });
   let frame = match.snapshot();
   const casts = {};
   const teamStats = { blue: { championKills: 0, towers: 0 }, red: { championKills: 0, towers: 0 } };
   while (!frame.state.done) {
     frame = match.step(frame.observations.map((view, index) => decide(view, genes[index], noise)));
+    if (maxTicks === null && frame.state.tick % 1000 === 0) {
+      const structures = frame.state.units.filter(unit => unit.kind === 'nexus' || unit.kind === 'tower')
+        .map(({ id, hp }) => [id, hp]);
+      process.stderr.write(JSON.stringify({ rosterChoice, seed, leg, tick: frame.state.tick, structures }) + '\n');
+    }
     for (const event of frame.events) {
       if (event.type === 'defeated') {
         const creditedSide = event.credited?.split('-')[0];
@@ -126,7 +136,7 @@ function play(seed, blue, red) {
     }
   }
   return {
-    seed, winner: frame.state.winner, ticks: frame.state.tick, casts, teamStats,
+    ...(riftRules && { rules: 'rift-26.23-partial' }), seed, winner: frame.state.winner, ticks: frame.state.tick, casts, teamStats,
     players: frame.state.players.map(({ id, quest, spells }) => ({ id, quest, spells: spells.map(spell => spell.id) })),
   };
 }
@@ -137,8 +147,10 @@ let archive = fresh();
 const print = row => process.stdout.write(JSON.stringify(row) + '\n');
 
 function pairing(seed, bluePolicy, opponent) {
-  const home = play(seed, bluePolicy, opponent);
-  const away = play(seed, opponent, bluePolicy);
+  const home = play(seed, bluePolicy, opponent, 'home');
+  if (riftRules) print({ phase: 'completed-leg', leg: 'home', ...home });
+  const away = play(seed, opponent, bluePolicy, 'away');
+  if (riftRules) print({ phase: 'completed-leg', leg: 'away', ...away });
   const score = Number(home.winner === 'blue') - Number(home.winner === 'red') +
     Number(away.winner === 'red') - Number(away.winner === 'blue');
   return { score, home, away };

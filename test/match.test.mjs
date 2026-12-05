@@ -34,8 +34,12 @@ test('replays reproduce a complete match and reject invalid batches atomically',
   assert.throws(() => match.step(waitActions()), /complete/);
 });
 
-test('tower protection, nexus victory and terminal team rewards', () => {
-  const match = createMatch();
+test('unlimited matches pass the default cap and end on nexus destruction', () => {
+  const match = createMatch(42, { maxTicks: null, recordReplay: false });
+  for (let i = 0; i < 1801; i++) match.step(waitActions());
+  assert.equal(match.snapshot().state.tick, 1801);
+  assert.equal(match.snapshot().state.done, false);
+  assert.throws(() => match.serializeReplay(), /recording is disabled/);
   function orderAllBlue(action) {
     return match.step(waitActions().map((wait, index) => index < 5 ? action : wait));
   }
@@ -59,7 +63,7 @@ test('tower protection, nexus victory and terminal team rewards', () => {
   }
   march(92, 8);
   let result = attack('red-nexus');
-  while (!result.done && result.state.tick < 300) {
+  while (!result.done && result.state.tick < 2101) {
     const orders = waitActions();
     for (const [index, player] of result.state.players.slice(0, 5).entries()) {
       orders[index] = Math.hypot(player.x - 92, player.y - 8) <= 10

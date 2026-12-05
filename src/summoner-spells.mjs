@@ -16,7 +16,7 @@ export function legalSpellPicks(role, picks) {
     picks.includes('Smite') === (role === 'jungle');
 }
 
-export function castSpell(player, action, view, tick, hit) {
+export function castSpell(player, action, view, tick, hit, riftRules = false) {
   if (action.spell === 'Smite' && player.role !== 'jungle') return false;
   const spell = player.spells.find(candidate => candidate.id === action.spell);
   if (!spell || spell.readyAt > tick) return false;
@@ -40,7 +40,7 @@ export function castSpell(player, action, view, tick, hit) {
     const target = view.visible.find(unit => unit.id === action.target);
     const legal = spell.id === 'Ignite' ? target?.kind === 'player' : ['camp', 'objective', 'minion'].includes(target?.kind);
     if (!legal || Math.hypot(target.x - player.x, target.y - player.y) > 12) return false;
-    hit(player, target, spell.id === 'Ignite' ? 70 : 45, true);
+    hit(player, target, spell.id === 'Ignite' ? 70 : riftRules ? 600 : 45, true);
   }
   spell.readyAt = tick + summonerSpells[spell.id].cooldown;
   return true;

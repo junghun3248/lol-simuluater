@@ -16,7 +16,7 @@ def summarize(path):
             promotions += row["promoted"]
         elif row["phase"] == "loadouts":
             loadouts = row
-        else:
+        elif row["phase"] in {"training", "evaluation"}:
             phases[row.get("variant", row["phase"])].append(row)
 
     summaries = {}

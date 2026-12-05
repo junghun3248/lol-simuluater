@@ -93,7 +93,7 @@ The preview applies the selected champions' level-one HP, attack damage, armor, 
 After syncing the pinned patch data, run:
 
 ```bash
-node experiments/nexus-self-play.mjs 8 32001 > nexus-self-play.jsonl
+node experiments/nexus-self-play.mjs 8 32001 baseline 1200 > nexus-self-play.jsonl
 python3 experiments/summarize-self-play.py nexus-self-play.jsonl
 ```
 
@@ -107,9 +107,13 @@ The [Oracle’s Elixir match data](https://oracleselixir.com/tools/downloads) su
 
 ```bash
 python3 experiments/pro_roster.py oracle-2026.csv champion-en_US.json 2026-07-22 2026-12-05
-node experiments/nexus-self-play.mjs 6 33001 pro-1 > pro-1.jsonl
-node experiments/nexus-self-play.mjs 6 33001 pro-2 > pro-2.jsonl
+node experiments/nexus-self-play.mjs 6 33001 pro-1 1200 > pro-1.jsonl
+node experiments/nexus-self-play.mjs 6 33001 pro-2 1200 > pro-2.jsonl
 python3 experiments/reference_benchmark.py full_data_100.csv benchmark.jsonl pro-1.jsonl pro-2.jsonl
 ```
 
 The benchmark CSV is `full_data_100.csv` from Jailson Barros da Silva Junior and Claudio Campelo's [League of Legends Match Data at Various Time Intervals](https://doi.org/10.5281/zenodo.8303397), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The importer keeps matches of at least 15 minutes and projects their end-of-match fields into the same schema as the simulated held-out matches. It drops original match identifiers, retains cohort and duration unit, and computes descriptive summaries per cohort. League games and reference ranked games contribute to roster selection and benchmarking respectively.
+
+## Nexus-only termination under the Rift ruleset
+
+The self-play runner defaults to unlimited games and the [26.23 Rift ruleset](experiments/RIFT_26_23.md). A numeric tick cap replays the earlier abstract benchmark configuration.
