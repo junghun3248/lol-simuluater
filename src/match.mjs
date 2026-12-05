@@ -1,3 +1,5 @@
+import { advanceQuest, addProgress, laneQuests, questKill } from './quest-rules.mjs';
+import { castSpell, summonerSpells } from './summoner-spells.mjs';
 import { makeRng, roles } from './toy-engine.mjs';
 
 const bases = { blue: { x: 8, y: 92 }, red: { x: 92, y: 8 } };
@@ -18,11 +20,11 @@ const moveToward = (unit, target, speed) => {
 const alive = unit => unit.hp > 0;
 const idle = { type: 'wait' };
 
-function initialUnits() {
+function initialUnits(questMode) {
   const units = teams.flatMap(team => [
     { id: team + '-nexus', kind: 'nexus', team, hp: 240, ...bases[team] },
     ...lanes.map((path, lane) => ({
-      id: team + '-tower-' + lane, kind: 'tower', team, hp: 120,
+      id: team + '-tower-' + lane, kind: 'tower', team, hp: 120, ...(questMode && { lane }),
       ...pointBetween(bases[team], path.length === 3 ? path[1] : bases[team === 'blue' ? 'red' : 'blue'], 0.38),
     })),
   ]);
@@ -51,13 +53,18 @@ function validateAction(action) {
   if (action.type === 'attack' && typeof action.target === 'string') {
     return { type: 'attack', target: action.target };
   }
+  if (action.type === 'spell' && Object.hasOwn(summonerSpells, action.spell) &&
+      [action.x, action.y].every(n => Number.isFinite(n) && n >= 0 && n <= 100)) {
+    return { type: 'spell', spell: action.spell, x: action.x, y: action.y,
+      target: typeof action.target === 'string' ? action.target : null };
+  }
   if (action.type === 'move' && [action.x, action.y].every(n => Number.isFinite(n) && n >= 0 && n <= 100)) {
     return { type: 'move', x: action.x, y: action.y };
   }
   throw new TypeError('Invalid action');
 }
 
-export function createMatch(seed = 42, { maxTicks = 1800, loadout } = {}) {
+export function createMatch(seed = 42, { maxTicks = 1800, loadout, questMode = false, spellPicks } = {}) {
   if (!Number.isInteger(seed) || seed < 1 || seed > 0xffffffff) throw new RangeError('Invalid seed');
   if (!Number.isSafeInteger(maxTicks) || maxTicks < 1) throw new RangeError('Invalid maxTicks');
   const roster = loadout && structuredClone(loadout);
@@ -68,6 +75,10 @@ export function createMatch(seed = 42, { maxTicks = 1800, loadout } = {}) {
           Number.isFinite(champion[field]) && champion[field] > 0)))) {
     throw new TypeError('Invalid champion loadout');
   }
+  if (questMode && !roster) throw new TypeError('Quest mode requires patch champions');
+  if (spellPicks && (!roster || spellPicks.length !== 10 || Array.from(spellPicks).some(picks =>
+    !Array.isArray(picks) || picks.length !== 2 || picks[0] === picks[1] ||
+    picks.some(spell => !Object.hasOwn(summonerSpells, spell))))) throw new TypeError('Invalid spell picks');
   const rng = makeRng(seed);
   const state = {
     tick: 0,
@@ -78,10 +89,12 @@ export function createMatch(seed = 42, { maxTicks = 1800, loadout } = {}) {
       return {
         id: team + '-' + role, kind: 'player', team, role, ...bases[team],
         hp: champion?.hp ?? 100, gold: 500, xp: 0, respawnAt: 0,
+        ...(questMode && laneQuests[role] && { quest: { points: 0, target: laneQuests[role].target, completedAt: null, roam: 0 } }),
+        ...(spellPicks && { spells: spellPicks[side * 5 + index].map(id => ({ id, readyAt: 0 })) }),
         ...(champion && { champion, maxHp: champion.hp, range: 5 + champion.attackrange / 130 }),
       };
     })),
-    units: initialUnits(),
+    units: initialUnits(questMode),
   };
   const frames = [];
   const observations = () => state.players.map(player => observe(state, player));
@@ -94,8 +107,8 @@ export function createMatch(seed = 42, { maxTicks = 1800, loadout } = {}) {
     const views = observations();
     const events = [];
     const damage = new Map();
-    const hit = (attacker, target, amount) => {
-      if (target.champion) {
+    const hit = (attacker, target, amount, trueDamage = false) => {
+      if (target.champion && !trueDamage) {
         const rawDamage = attacker.kind === 'player' ? amount : amount * 5;
         amount = rawDamage * 100 / (100 + target.champion.armor);
       }
@@ -112,7 +125,12 @@ export function createMatch(seed = 42, { maxTicks = 1800, loadout } = {}) {
         continue;
       }
       const action = orders[index];
-      if (action.type === 'move') moveToward(player, action, player.champion ? player.champion.movespeed / 67 : 5);
+      if (action.type === 'move') moveToward(player, action,
+        (player.champion ? player.champion.movespeed / 67 : 5) * (player.ghostUntil > state.tick ? 1.24 : 1));
+      if (action.type === 'spell' && player.spells && castSpell(player, action, views[index], state.tick, hit)) {
+        events.push({ tick: state.tick, type: 'spell', player: player.id, spell: action.spell });
+      }
+      if (questMode) advanceQuest(player, state.tick);
       if (action.type === 'recall' && !views[index].visible.some(unit =>
         unit.team && distance(player, unit) <= 12)) {
         Object.assign(player, bases[player.team], { hp: player.maxHp ?? 100 });
@@ -156,13 +174,32 @@ export function createMatch(seed = 42, { maxTicks = 1800, loadout } = {}) {
       }
     }
     for (const [target, hits] of damage) {
-      target.hp = Math.max(0, target.hp - hits.reduce((total, hit) => total + hit.amount, 0));
+      let total = hits.reduce((sum, entry) => sum + entry.amount, 0);
+      if (target.shieldUntil > state.tick && target.shield > 0) {
+        const blocked = Math.min(target.shield, total);
+        target.shield -= blocked;
+        total -= blocked;
+      }
+      if (questMode && target.kind === 'player' && state.tick >= 65) {
+        const effective = total > 0 ? Math.min(target.hp, total) / hits.reduce((sum, entry) => sum + entry.amount, 0) : 0;
+        for (const { attacker, amount } of hits) {
+          if (attacker.role === 'mid') addProgress(attacker,
+            amount * effective * (attacker.champion.attackrange < 300 ? 0.03 : 0.015), state.tick);
+        }
+      }
+      target.hp = Math.max(0, target.hp - total);
       if (alive(target)) continue;
       if (target.kind === 'player') target.respawnAt = state.tick + 8;
       const credited = hits.find(({ attacker }) => attacker.kind === 'player')?.attacker;
       if (credited) {
         credited.gold += target.kind === 'minion' ? 20 : 75;
         credited.xp += target.kind === 'minion' ? 10 : 40;
+        if (questMode) {
+          if (credited.role === 'bot' && credited.quest.completedAt !== null) {
+            credited.gold += target.kind === 'minion' ? 2 : target.kind === 'player' ? 40 : 0;
+          }
+          questKill(credited, target, state.tick);
+        }
       }
       events.push({ tick: state.tick, type: 'defeated', target: target.id, credited: credited?.id ?? null });
     }
@@ -178,7 +215,7 @@ export function createMatch(seed = 42, { maxTicks = 1800, loadout } = {}) {
   return {
     snapshot,
     step,
-    serializeReplay: () => JSON.stringify({ version: roster ? 'abstract-1-champion-stats' : 'abstract-1', seed, maxTicks, ...(roster && { loadout: roster }), frames }),
+    serializeReplay: () => JSON.stringify({ version: roster ? 'abstract-1-champion-stats' : 'abstract-1', seed, maxTicks, ...(roster && { loadout: roster }), ...(questMode && { questMode }), ...(spellPicks && { spellPicks }), frames }),
   };
 }
 

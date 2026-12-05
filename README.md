@@ -87,3 +87,16 @@ The optional trace adds per-tick orders, events, positions, and unit HP. Omit it
 Run `node scripts/sync-patch.mjs` with Node.js 22+ and curl, then start the server and open `/patch.html`. The snapshot is pinned to KR Data Dragon 16.23.1, corresponding to patch 26.23. Check the [KR realm manifest](https://ddragon.leagueoflegends.com/realms/kr.json) and [official patch notes](https://www.leagueoflegends.com/ko-kr/news/game-updates/league-of-legends-patch-26-23-notes/) before updating the pin. Downloaded catalogs stay in the local cache. The page offers champion/spell, item, rune, summoner spell, and map lookup.
 
 The preview applies the selected champions' level-one HP, attack damage, armor, movement speed, and attack range to a scripted match. Movement is scaled by 1/67 and attack range is mapped to 5 + range/130 on the abstract map. Basic damage keeps the seeded ±12.5% variation, uses the armor multiplier 100/(100 + armor) against champions, and is quartered against other units. Tower and minion damage uses abstract values scaled fivefold against champions before armor. Health, movement, and damage units therefore differ from the live client. Abilities, items, runes, summoner spells, growth, position quests, and patch-specific terrain and objectives still need gameplay models. The existing abstract tournament and paper use their original rules.
+
+## Nexus-only self-play with learned spell picks
+
+After syncing the pinned patch data, run:
+
+```bash
+node experiments/nexus-self-play.mjs 8 32001 > nexus-self-play.jsonl
+python3 experiments/summarize-self-play.py nexus-self-play.jsonl
+```
+
+Each role has an independently mutable action policy and chooses two distinct spells from Flash, Heal, Ghost, Barrier, Ignite, and Smite. Spells, their cast decisions, and action weights start randomly. An action can use the unit's own condition, team vision, and its own quest progress. There are no scripted paths or demonstrations. Champion assignments use a fixed mirrored roster so the experiment can focus on action and spell selection. Each candidate plays both sides against the same archived policy on the same seed as the incumbent. Only nexus wins and losses alter fitness. A timeout is a draw, and neither quest completion nor spell use earns fitness. The held-out evaluation also compares an independently redrawn set of spells while preserving the trained action weights.
+
+This mode models a subset of top, mid, and bot quest points using the official [26.1 rules](https://www.leagueoflegends.com/en-us/news/game-updates/patch-26-1-notes/) and [26.9 progression changes](https://www.leagueoflegends.com/en-us/news/game-updates/league-of-legends-patch-26-9-notes/), with simplified lane geometry, roaming time, kill credit, and a one-second tick. Bot completion grants modeled gold, which currently cannot be spent. Jungle and support quest progression, turret plates, most quest rewards, and full spell mechanics require gameplay models. Smite is deliberately selectable by every role in this experiment. Spell effects use the implementation in `src/summoner-spells.mjs`, including instant modeled Ignite damage and simplified cooldowns and ranges.

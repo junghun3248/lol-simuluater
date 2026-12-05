@@ -1,0 +1,156 @@
+import { readFile } from 'node:fs/promises';
+import { createMatch } from '../src/match.mjs';
+import { makeRng } from '../src/toy-engine.mjs';
+import { summonerSpells } from '../src/summoner-spells.mjs';
+import patch from '../config/kr-patch.json' with { type: 'json' };
+
+const [generations = 8, firstSeed = 31001] = process.argv.slice(2).map(Number);
+if (!Number.isInteger(generations) || generations < 1 || generations > 200 ||
+    !Number.isInteger(firstSeed) || firstSeed < 1 || firstSeed > 0xffffffff - 10000) {
+  throw new RangeError('Usage: node experiments/nexus-self-play.mjs [generations] [first-seed]');
+}
+const rng = makeRng(firstSeed);
+const names = Object.keys(summonerSpells);
+const kinds = ['player', 'tower', 'nexus', 'minion', 'camp', 'objective'];
+const randomOf = list => list[Math.floor(rng() * list.length)];
+const signed = () => 2 * rng() - 1;
+const rosterIds = ['Garen', 'Warwick', 'Annie', 'Ashe', 'Leona'];
+const { data } = JSON.parse(await readFile(new URL('../.patch-cache/' + patch.version + '/championFull.json', import.meta.url)));
+const champions = [...rosterIds, ...rosterIds].map(id => {
+  const { name, stats } = data[id];
+  const { hp, attackdamage, armor, movespeed, attackrange } = stats;
+  return { id, name, hp, attackdamage, armor, movespeed, attackrange };
+});
+const loadout = { version: patch.version, champions };
+const fresh = () => Array.from({ length: 5 }, () => {
+  const first = randomOf(names);
+  return { weights: Array.from({ length: 26 }, signed), spells: [first, randomOf(names.filter(name => name !== first))] };
+});
+const mutate = policy => policy.map(gene => {
+  const spells = [...gene.spells];
+  if (rng() < 0.35) {
+    const index = Math.floor(rng() * 2);
+    spells[index] = randomOf(names.filter(name => !spells.includes(name)));
+  }
+  return { spells, weights: gene.weights.map(weight => weight + 0.65 * signed()) };
+});
+
+const clamp = value => Math.min(100, Math.max(0, value));
+function decide({ tick, self, visible }, gene, noise) {
+  if (!self.hp) return { type: 'wait' };
+  const weights = gene.weights;
+  const hp = self.hp / self.maxHp;
+  const progress = self.quest ? self.quest.points / self.quest.target : 0;
+  const side = self.team === 'blue' ? 1 : -1;
+  const distance = unit => Math.hypot(unit.x - self.x, unit.y - self.y);
+  let best;
+  let highest = -Infinity;
+  const consider = (action, score) => {
+    const value = score + noise() * 0.8;
+    if (value > highest) {
+      highest = value;
+      best = action;
+    }
+  };
+  consider({ type: 'wait' }, weights[0]);
+  consider({ type: 'recall' }, weights[1] + weights[2] * (1 - hp));
+  const directions = Array.from({ length: 8 }, (_, index) => {
+    const angle = index * Math.PI / 4;
+    return { x: clamp(self.x + side * 16 * Math.cos(angle)), y: clamp(self.y + side * 16 * Math.sin(angle)) };
+  }).filter(point => distance(point) >= 2);
+  directions.forEach(point => consider({ type: 'move', ...point },
+    weights[3] + weights[4] * side * (point.x - self.x) / 16 +
+    weights[5] * side * (point.y - self.y) / 16 + weights[6] * progress));
+  for (const target of visible) {
+    const kind = kinds.indexOf(target.kind);
+    if (kind < 0) continue;
+    const range = distance(target);
+    const attack = range <= self.range;
+    if (range >= 1 || attack) {
+      const action = attack ? { type: 'attack', target: target.id } : { type: 'move', x: target.x, y: target.y };
+      consider(action, weights[7 + kind] + weights[13 + Number(attack)] +
+        weights[15] * range / 20 + weights[16] * (target.hp / (target.maxHp ?? 240)));
+    }
+  }
+  for (const spell of self.spells) {
+    if (spell.readyAt > tick) continue;
+    const spellScore = weights[17 + names.indexOf(spell.id)] + weights[23] * (1 - hp);
+    const use = (point, target = null, extra = 0) => consider({
+      type: 'spell', spell: spell.id, x: point.x, y: point.y, target,
+    }, spellScore + extra);
+    if (spell.id === 'Flash') {
+      directions.forEach(point => use(point, null,
+        weights[24] * side * (point.x - self.x) / 16 + weights[25] * side * (point.y - self.y) / 16));
+    } else if (spell.id === 'Ignite' || spell.id === 'Smite') {
+      visible.filter(unit => distance(unit) <= 12 && (spell.id === 'Ignite'
+        ? unit.kind === 'player' : ['camp', 'minion', 'objective'].includes(unit.kind)))
+        .forEach(unit => use(unit, unit.id, weights[16] * unit.hp / (unit.maxHp ?? 240)));
+    } else {
+      use(self);
+    }
+  }
+  return best;
+}
+
+function play(seed, blue, red) {
+  const genes = [...blue, ...red];
+  const noise = makeRng(seed ^ 0xc1a0);
+  const match = createMatch(seed, {
+    loadout, spellPicks: genes.map(gene => gene.spells), questMode: true, maxTicks: 1200,
+  });
+  let frame = match.snapshot();
+  const casts = {};
+  while (!frame.state.done) {
+    frame = match.step(frame.observations.map((view, index) => decide(view, genes[index], noise)));
+    for (const event of frame.events) {
+      if (event.type !== 'spell') continue;
+      const key = event.player + ':' + event.spell;
+      casts[key] = (casts[key] ?? 0) + 1;
+    }
+  }
+  return {
+    seed, winner: frame.state.winner, ticks: frame.state.tick, casts,
+    players: frame.state.players.map(({ id, quest, spells }) => ({ id, quest, spells: spells.map(spell => spell.id) })),
+  };
+}
+
+const founding = fresh();
+let current = founding;
+let archive = fresh();
+const print = row => process.stdout.write(JSON.stringify(row) + '\n');
+
+function pairing(seed, bluePolicy, opponent) {
+  const home = play(seed, bluePolicy, opponent);
+  const away = play(seed, opponent, bluePolicy);
+  const score = Number(home.winner === 'blue') - Number(home.winner === 'red') +
+    Number(away.winner === 'red') - Number(away.winner === 'blue');
+  return { score, home, away };
+}
+
+for (let generation = 0; generation < generations; generation++) {
+  const incumbent = current;
+  const seed = firstSeed + generation;
+  const baseline = pairing(seed, incumbent, archive);
+  let bestScore = baseline.score;
+  print({ phase: 'training', generation, candidate: 'incumbent', ...baseline });
+  for (let candidate = 0; candidate < 5; candidate++) {
+    const trial = candidate < 4 ? mutate(incumbent) : fresh();
+    const outcome = pairing(seed, trial, archive);
+    print({ phase: 'training', generation, candidate, ...outcome });
+    if (outcome.score > bestScore) {
+      current = trial;
+      bestScore = outcome.score;
+    }
+  }
+  archive = generation % 2 === 0 ? incumbent : founding;
+  print({ phase: 'checkpoint', generation, policy: current, promoted: current !== incumbent });
+}
+const randomLoadouts = fresh();
+const alternative = current.map((gene, index) => ({ ...gene, spells: randomLoadouts[index].spells }));
+for (let offset = 0; offset < 12; offset++) {
+  const seed = firstSeed + 9000 + offset;
+  print({ phase: 'evaluation', variant: 'selected', ...pairing(seed, current, founding) });
+  print({ phase: 'evaluation', variant: 'rerolledSpells', ...pairing(seed, alternative, founding) });
+}
+print({ phase: 'loadouts', roster: rosterIds, selected: current.map(gene => gene.spells),
+  rerolledSpells: alternative.map(gene => gene.spells) });
