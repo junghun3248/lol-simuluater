@@ -66,3 +66,18 @@ node experiments/tournament.mjs 100 360 1 route objective > route-objective.json
 ```
 
 `route` visits the same waypoint as `objective` and continues without attacking the neutral objective. The comparison changes both the attack and the time spent there. The simulator records gold and experience, and neither changes unit power in this version.
+
+## Opening timing study
+
+The [manuscript draft](experiments/MANUSCRIPT.md) compares objective attack, immediate departure, and a two-tick dwell against the same opponent on fresh seeds. Generate the data and analysis with:
+
+```bash
+mkdir -p opening-data
+for policy in objective route dwell; do
+  node experiments/tournament.mjs 150 360 2001 "$policy" group > "opening-data/$policy-group.jsonl"
+done
+python3 experiments/micro_analysis.py opening-data
+MOBA_TRACE=1 node experiments/tournament.mjs 1 360 2001 objective group | gzip > opening-data/objective-seed2001-trace.jsonl.gz
+```
+
+The optional trace adds per-tick orders, events, positions, and unit HP. Omit it for larger batches unless full trajectories are required.

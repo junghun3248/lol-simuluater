@@ -11,7 +11,7 @@ function laneOrder(self, policy) {
 }
 
 export const defaultPolicies = ['group', 'split', 'objective'];
-export const policies = [...defaultPolicies, 'route'];
+export const policies = [...defaultPolicies, 'route', 'dwell'];
 
 export function chooseAction({ self, visible }, policy, memory) {
   if (!self.hp) return { type: 'wait' };
@@ -29,11 +29,15 @@ export function chooseAction({ self, visible }, policy, memory) {
   const minion = nearby.find(unit => unit.kind === 'minion');
   if (minion) return { type: 'attack', target: minion.id };
 
-  if ((policy === 'objective' || policy === 'route') && !memory.objectiveCleared) {
+  if ((policy === 'objective' || policy === 'route' || policy === 'dwell') && !memory.objectiveCleared) {
     const objective = { x: 62, y: 62 };
     const target = nearby.find(unit => unit.kind === 'objective');
     if (policy === 'objective' && target) return { type: 'attack', target: target.id };
     if (distance(self, objective) > 9) return { type: 'move', ...objective };
+    if (policy === 'dwell' && (memory.dwellTicks ?? 0) < 2) {
+      memory.dwellTicks = (memory.dwellTicks ?? 0) + 1;
+      return { type: 'wait' };
+    }
     memory.objectiveCleared = true;
   }
 
