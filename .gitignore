@@ -6,3 +6,5 @@ node_modules/
 replays/
 checkpoints/
 __pycache__/
+
+.patch-cache/

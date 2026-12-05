@@ -16,11 +16,11 @@ export const policies = [...defaultPolicies, 'route', 'dwell'];
 export function chooseAction({ self, visible }, policy, memory) {
   if (!self.hp) return { type: 'wait' };
   const enemy = self.team === 'blue' ? 'red' : 'blue';
-  const nearby = visible.filter(unit => distance(self, unit) <= 9);
+  const nearby = visible.filter(unit => distance(self, unit) <= (self.range ? Math.min(9, self.range) : 9));
   const opponent = nearby.find(unit => unit.kind === 'player');
   if (opponent) return { type: 'attack', target: opponent.id };
 
-  if (self.hp <= 25 && !visible.some(unit => unit.team === enemy && distance(self, unit) <= 12)) {
+  if (self.hp <= (self.maxHp ?? 100) / 4 && !visible.some(unit => unit.team === enemy && distance(self, unit) <= 12)) {
     return { type: 'recall' };
   }
 
@@ -49,7 +49,7 @@ export function chooseAction({ self, visible }, policy, memory) {
   const { x, y } = base[enemy];
   const corner = [{ x: 8, y: 8 }, base[self.team], { x: 92, y: 92 }][nextTower];
   const target = { x: x + (corner.x - x) * 0.38, y: y + (corner.y - y) * 0.38 };
-  if (distance(self, target) <= 8 && !visible.some(unit => unit.id === enemy + '-tower-' + nextTower)) {
+  if (distance(self, target) <= Math.min(8, self.range ?? 8) && !visible.some(unit => unit.id === enemy + '-tower-' + nextTower)) {
     memory.clearedTowers.add(nextTower);
     return { type: 'wait' };
   }

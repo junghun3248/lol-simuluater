@@ -1,0 +1,8 @@
+{
+  "patch": "26.23",
+  "version": "16.23.1",
+  "locale": "ko_KR",
+  "realm": "https://ddragon.leagueoflegends.com/realms/kr.json",
+  "notes": "https://www.leagueoflegends.com/ko-kr/news/game-updates/league-of-legends-patch-26-23-notes/",
+  "catalogs": ["championFull", "item", "runesReforged", "summoner", "map"]
+}

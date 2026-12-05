@@ -57,18 +57,30 @@ function validateAction(action) {
   throw new TypeError('Invalid action');
 }
 
-export function createMatch(seed = 42, { maxTicks = 1800 } = {}) {
+export function createMatch(seed = 42, { maxTicks = 1800, loadout } = {}) {
   if (!Number.isInteger(seed) || seed < 1 || seed > 0xffffffff) throw new RangeError('Invalid seed');
   if (!Number.isSafeInteger(maxTicks) || maxTicks < 1) throw new RangeError('Invalid maxTicks');
+  const roster = loadout && structuredClone(loadout);
+  if (roster && (typeof roster.version !== 'string' || !Array.isArray(roster.champions) ||
+      roster.champions.length !== 10 || Array.from(roster.champions).some(champion =>
+        !champion || typeof champion.id !== 'string' || typeof champion.name !== 'string' ||
+        !['hp', 'attackdamage', 'armor', 'movespeed', 'attackrange'].every(field =>
+          Number.isFinite(champion[field]) && champion[field] > 0)))) {
+    throw new TypeError('Invalid champion loadout');
+  }
   const rng = makeRng(seed);
   const state = {
     tick: 0,
     winner: null,
     done: false,
-    players: teams.flatMap(team => roles.map(role => ({
-      id: team + '-' + role, kind: 'player', team, role, ...bases[team],
-      hp: 100, gold: 500, xp: 0, respawnAt: 0,
-    }))),
+    players: teams.flatMap((team, side) => roles.map((role, index) => {
+      const champion = roster?.champions[side * 5 + index];
+      return {
+        id: team + '-' + role, kind: 'player', team, role, ...bases[team],
+        hp: champion?.hp ?? 100, gold: 500, xp: 0, respawnAt: 0,
+        ...(champion && { champion, maxHp: champion.hp, range: 5 + champion.attackrange / 130 }),
+      };
+    })),
     units: initialUnits(),
   };
   const frames = [];
@@ -83,6 +95,10 @@ export function createMatch(seed = 42, { maxTicks = 1800 } = {}) {
     const events = [];
     const damage = new Map();
     const hit = (attacker, target, amount) => {
+      if (target.champion) {
+        const rawDamage = attacker.kind === 'player' ? amount : amount * 5;
+        amount = rawDamage * 100 / (100 + target.champion.armor);
+      }
       const hits = damage.get(target) ?? [];
       hits.push({ attacker, amount });
       damage.set(target, hits);
@@ -92,14 +108,14 @@ export function createMatch(seed = 42, { maxTicks = 1800 } = {}) {
     const activePlayers = state.players.filter(alive);
     for (const [index, player] of state.players.entries()) {
       if (!alive(player)) {
-        if (state.tick >= player.respawnAt) Object.assign(player, bases[player.team], { hp: 100 });
+        if (state.tick >= player.respawnAt) Object.assign(player, bases[player.team], { hp: player.maxHp ?? 100 });
         continue;
       }
       const action = orders[index];
-      if (action.type === 'move') moveToward(player, action, 5);
+      if (action.type === 'move') moveToward(player, action, player.champion ? player.champion.movespeed / 67 : 5);
       if (action.type === 'recall' && !views[index].visible.some(unit =>
         unit.team && distance(player, unit) <= 12)) {
-        Object.assign(player, bases[player.team], { hp: 100 });
+        Object.assign(player, bases[player.team], { hp: player.maxHp ?? 100 });
       }
     }
 
@@ -107,10 +123,13 @@ export function createMatch(seed = 42, { maxTicks = 1800 } = {}) {
       const action = orders[index];
       if (!activePlayers.includes(player) || action.type !== 'attack') continue;
       const target = views[index].visible.find(unit => unit.id === action.target);
-      if (!target || distance(player, target) > 10) continue;
+      if (!target || distance(player, target) > (player.range ?? 10)) continue;
       if (target.kind === 'nexus' && state.units.some(unit =>
         unit.kind === 'tower' && unit.team === target.team && alive(unit))) continue;
-      hit(player, target, 14 + Math.floor(rng() * 5));
+      const damageRoll = 14 + Math.floor(rng() * 5);
+      const baseDamage = player.champion?.attackdamage;
+      const amount = baseDamage === undefined ? damageRoll : baseDamage * (damageRoll / 16);
+      hit(player, target, baseDamage !== undefined && target.kind !== 'player' ? amount / 4 : amount);
     }
 
     if (state.tick % 20 === 1) {
@@ -159,7 +178,7 @@ export function createMatch(seed = 42, { maxTicks = 1800 } = {}) {
   return {
     snapshot,
     step,
-    serializeReplay: () => JSON.stringify({ version: 'abstract-1', seed, maxTicks, frames }),
+    serializeReplay: () => JSON.stringify({ version: roster ? 'abstract-1-champion-stats' : 'abstract-1', seed, maxTicks, ...(roster && { loadout: roster }), frames }),
   };
 }
 

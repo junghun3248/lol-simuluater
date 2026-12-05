@@ -71,3 +71,24 @@ test('tower protection, nexus victory and terminal team rewards', () => {
   assert.equal(result.state.winner, 'blue');
   assert.deepEqual(result.rewards, [1, 1, 1, 1, 1, -1, -1, -1, -1, -1]);
 });
+
+test('patch loadout drives champion health, speed and damage and is stored in the replay', () => {
+  const champion = { id: 'sample', name: 'Sample', hp: 620, attackdamage: 80,
+    armor: 32, movespeed: 335, attackrange: 650 };
+  const loadout = { version: 'test-patch', champions: Array.from({ length: 10 }, () => champion) };
+  const match = createMatch(42, { loadout });
+  const orders = waitActions();
+  orders[0] = { type: 'move', x: 28, y: 43 };
+  let frame = match.step(orders);
+  const player = frame.state.players[0];
+  assert.equal(player.hp, 620);
+  assert.equal(player.range, 10);
+  assert.ok(Math.abs(Math.hypot(player.x - 8, player.y - 92) - 5) < 1e-9);
+  for (let tick = 1; tick < 11; tick++) frame = match.step(orders);
+  orders[0] = { type: 'attack', target: 'north-camp' };
+  frame = match.step(orders);
+  assert.ok(frame.state.units.find(unit => unit.id === 'north-camp').hp < 65);
+  const replay = JSON.parse(match.serializeReplay());
+  assert.deepEqual(replay.loadout, loadout);
+  assert.throws(() => createMatch(42, { loadout: { ...loadout, champions: new Array(10) } }), /loadout/);
+});

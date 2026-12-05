@@ -81,3 +81,9 @@ MOBA_TRACE=1 node experiments/tournament.mjs 1 360 2001 objective group | gzip >
 ```
 
 The optional trace adds per-tick orders, events, positions, and unit HP. Omit it for larger batches unless full trajectories are required.
+
+## Korean live-patch data preview
+
+Run `node scripts/sync-patch.mjs` with Node.js 22+ and curl, then start the server and open `/patch.html`. The snapshot is pinned to KR Data Dragon 16.23.1, corresponding to patch 26.23. Check the [KR realm manifest](https://ddragon.leagueoflegends.com/realms/kr.json) and [official patch notes](https://www.leagueoflegends.com/ko-kr/news/game-updates/league-of-legends-patch-26-23-notes/) before updating the pin. Downloaded catalogs stay in the local cache. The page offers champion/spell, item, rune, summoner spell, and map lookup.
+
+The preview applies the selected champions' level-one HP, attack damage, armor, movement speed, and attack range to a scripted match. Movement is scaled by 1/67 and attack range is mapped to 5 + range/130 on the abstract map. Basic damage keeps the seeded ±12.5% variation, uses the armor multiplier 100/(100 + armor) against champions, and is quartered against other units. Tower and minion damage uses abstract values scaled fivefold against champions before armor. Health, movement, and damage units therefore differ from the live client. Abilities, items, runes, summoner spells, growth, position quests, and patch-specific terrain and objectives still need gameplay models. The existing abstract tournament and paper use their original rules.
