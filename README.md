@@ -44,3 +44,25 @@ Player order is blue then red, each in top, jungle, mid, bot, support order. Eac
 - Role-quest thresholds and rewards change with patches. The JSON config here uses illustrative placeholders, **not verified live League values**.
 - Do not automate the League client or bypass anti-cheat; do not reuse Riot copyrighted art or imply endorsement.
 - Validate the abstract rules and establish scripted evaluation baselines before using them for training experiments.
+
+## Repeat scripted matchups
+
+Run all three pairings between group push, split pressure, and neutral-objective-first policies. Each pair plays twice per seed with sides swapped. The policies use per-player observations. The runner writes one JSON object per match with the winner, end tick, objective credit, destroyed towers, gold, and nexus HP.
+
+```bash
+node experiments/tournament.mjs 100 360 1 > matches-360.jsonl
+node experiments/tournament.mjs 60 720 1001 > matches-720.jsonl
+python3 experiments/summarize.py matches-360.jsonl matches-720.jsonl
+```
+
+The arguments are seed count, tick cap, and first seed. A win is worth one standings point and a draw half a point. Tick caps and seed ranges are shown separately because changing both prevents attributing differences to either one in isolation.
+
+To compare the opening route separately from the choice to attack the neutral objective, use the optional policy names to select a pairing:
+
+```bash
+node experiments/tournament.mjs 100 360 1 route group > route-group.jsonl
+node experiments/tournament.mjs 100 360 1 route split > route-split.jsonl
+node experiments/tournament.mjs 100 360 1 route objective > route-objective.jsonl
+```
+
+`route` visits the same waypoint as `objective` and continues without attacking the neutral objective. The comparison changes both the attack and the time spent there. The simulator records gold and experience, and neither changes unit power in this version.
