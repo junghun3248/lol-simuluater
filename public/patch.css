@@ -1,0 +1,10 @@
+a { color: #8dc8ff; }
+#roster { margin: 16px 0; }
+#picks, #health { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+#picks label { display: block; margin: 5px 0; }
+#picks select { width: 100%; }
+input, select { background: #182637; color: #eff6ff; border: 1px solid #546578; border-radius: 4px; padding: 5px; }
+#entry { display: block; width: 100%; }
+#detail { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 460px; overflow: auto; }
+#field { display: block; width: min(100%, 540px); height: auto; margin: 12px auto; background: #193832; }
+#health p { margin: 4px 0; }

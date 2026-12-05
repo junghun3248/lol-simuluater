@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>한국 서버 패치 데이터 | MOBA Strategy Lab</title>
+<link rel="stylesheet" href="styles.css">
+<link rel="stylesheet" href="patch.css">
+<script type="module" src="patch.js"></script>
+</head>
+<body>
+<header><div><a href="/">Strategy Lab</a><h1>한국 서버 패치 데이터</h1>
+<p id="version" role="status"></p><a id="notes">라이엇 공식 패치 노트</a></div></header>
+<main>
+<section class="left panel">
+<h2>챔피언 기본 능력치 대진</h2>
+<p>체력·공격력·방어력·이동 속도·공격 사거리를 반영합니다. 지형과 전투 수식은 연구용으로 단순화했습니다.</p>
+<form id="roster">
+<div id="picks"></div>
+<label>시드 <input name="seed" type="number" value="42" min="1" max="4294967295" required></label>
+<button id="run" disabled>경기 생성</button>
+</form>
+<canvas id="field" width="540" height="540" aria-label="경기 지도"></canvas>
+<div class="controls">
+<button id="play" disabled>재생</button>
+<label>틱 <input id="tick" type="range" min="0" max="0" value="0" disabled></label>
+<output id="status" aria-live="polite"></output>
+</div>
+<div id="health"></div>
+</section>
+<aside class="panel">
+<h2>공식 데이터 카탈로그</h2>
+<p>스킬, 아이템, 룬, 소환사 주문은 여기에서 조회할 수 있습니다. 해당 효과와 포지션 퀘스트는 경기 엔진에 연결되지 않았습니다.</p>
+<label>분류 <select id="category"></select></label>
+<label>이름 검색 <input id="filter" type="search"></label>
+<p id="count" role="status"></p>
+<select id="entry" size="7" aria-label="데이터 검색 결과"></select>
+<pre id="detail"></pre>
+</aside>
+</main>
+</body>
+</html>
