@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { createMatch } from '../src/match.mjs';
 import { combatCatalog } from '../src/rift-progression.mjs';
 import { mapUnit } from '../src/rift-26-23.mjs';
+import { humanProxy } from '../src/mechanical-limits.mjs';
 import { makeRng, roles } from '../src/toy-engine.mjs';
 import { freeSpellChoices, summonerSpells } from '../src/summoner-spells.mjs';
 import patch from '../config/kr-patch.json' with { type: 'json' };
@@ -12,12 +13,15 @@ const rosterChoice = process.argv[4] ?? 'baseline';
 const cap = process.argv[5] ?? 'none';
 const maxTicks = cap === 'none' ? null : Number(cap);
 const riftRules = maxTicks === null;
+const mechanics = process.argv[6] ?? (riftRules ? humanProxy.id : 'instant');
+const mechanicalProfile = mechanics === 'instant' ? null : mechanics;
 const proRank = { 'pro-1': 0, 'pro-2': 1, 'pro-3': 2 };
 if (!Number.isInteger(generations) || generations < 1 || generations > 200 ||
     !Number.isInteger(firstSeed) || firstSeed < 1 || firstSeed > 0xffffffff - 10000 ||
     (rosterChoice !== 'baseline' && !Object.hasOwn(proRank, rosterChoice)) ||
-    (maxTicks !== null && (!Number.isSafeInteger(maxTicks) || maxTicks < 1))) {
-  throw new RangeError('Usage: node experiments/nexus-self-play.mjs [generations] [first-seed] [baseline|pro-1|pro-2|pro-3] [max-ticks|none]');
+    (maxTicks !== null && (!Number.isSafeInteger(maxTicks) || maxTicks < 1)) ||
+    (mechanicalProfile !== null && (!riftRules || mechanicalProfile !== humanProxy.id))) {
+  throw new RangeError('Usage: node experiments/nexus-self-play.mjs [generations] [first-seed] [baseline|pro-1|pro-2|pro-3] [max-ticks|none] [coarse-human-v1|instant]');
 }
 const rng = makeRng(firstSeed);
 const names = Object.keys(summonerSpells);
@@ -122,7 +126,7 @@ function play(seed, blue, red, leg) {
   const genes = [...blue, ...red];
   const noise = makeRng(seed ^ 0xc1a0);
   const match = createMatch(seed, {
-    loadout, spellPicks: genes.map(gene => gene.spells), questMode: true, maxTicks, recordReplay: false, riftRules,
+    loadout, spellPicks: genes.map(gene => gene.spells), questMode: true, maxTicks, recordReplay: false, riftRules, mechanicalProfile,
   });
   let frame = match.snapshot();
   const casts = {};
@@ -134,7 +138,7 @@ function play(seed, blue, red, leg) {
     if (maxTicks === null && frame.state.tick % 1000 === 0) {
       const structures = frame.state.units.filter(unit => unit.kind === 'nexus' || unit.kind === 'tower')
         .map(({ id, hp }) => [id, hp]);
-      process.stderr.write(JSON.stringify({ rosterChoice, seed, leg, tick: frame.state.tick, structures, purchases, championCasts,
+      process.stderr.write(JSON.stringify({ rosterChoice, mechanicalProfile, seed, leg, tick: frame.state.tick, structures, purchases, championCasts,
         levels: frame.state.players.map(player => player.level),
         monsters: frame.state.units.filter(unit => unit.team === null && unit.hp > 0)
           .map(({ id, hp, maxHp, level, aggro }) => ({ id, hp, maxHp, level, aggro })) }) + '\n');
@@ -160,7 +164,7 @@ function play(seed, blue, red, leg) {
     }
   }
   return {
-    ...(riftRules && { rules: 'rift-26.23-progression' }), seed, winner: frame.state.winner, ticks: frame.state.tick, casts, teamStats, ...(riftRules && { purchases, championCasts }),
+    ...(riftRules && { rules: 'rift-26.23-progression', mechanicalProfile }), seed, winner: frame.state.winner, ticks: frame.state.tick, casts, teamStats, ...(riftRules && { purchases, championCasts }),
     players: frame.state.players.map(({ id, quest, spells, level, items }) => ({ id, quest, ...(riftRules && { level, items }), spells: spells.map(spell => spell.id) })),
   };
 }

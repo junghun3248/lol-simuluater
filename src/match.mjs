@@ -2,6 +2,7 @@ import { advanceQuest, addProgress, laneQuests, questKill } from './quest-rules.
 import { castSpell, legalSpellPicks, summonerSpells } from './summoner-spells.mjs';
 import { advanceRiftUnits, mapUnit, physicalDamage, riftUnits, structureProtected } from './rift-26-23.mjs';
 import { buyComponent, castChampionSkill, refreshChampion } from './rift-progression.mjs';
+import { humanProxy, limitMovement } from './mechanical-limits.mjs';
 import { makeRng, roles } from './toy-engine.mjs';
 
 const bases = { blue: { x: 8, y: 92 }, red: { x: 92, y: 8 } };
@@ -68,7 +69,7 @@ function validateAction(action) {
   throw new TypeError('Invalid action');
 }
 
-export function createMatch(seed = 42, { maxTicks = 1800, loadout, questMode = false, spellPicks, recordReplay = true, riftRules = false } = {}) {
+export function createMatch(seed = 42, { maxTicks = 1800, loadout, questMode = false, spellPicks, recordReplay = true, riftRules = false, mechanicalProfile = null } = {}) {
   if (!Number.isInteger(seed) || seed < 1 || seed > 0xffffffff) throw new RangeError('Invalid seed');
   if (maxTicks !== null && (!Number.isSafeInteger(maxTicks) || maxTicks < 1)) throw new RangeError('Invalid maxTicks');
   const roster = loadout && structuredClone(loadout);
@@ -85,6 +86,11 @@ export function createMatch(seed = 42, { maxTicks = 1800, loadout, questMode = f
       Array.from(spellPicks).some((picks, index) => !legalSpellPicks(roles[index % roles.length], picks)))) {
     throw new TypeError('Invalid spell picks: Smite is required in jungle and restricted to that role');
   }
+  if (mechanicalProfile !== null && (!riftRules || mechanicalProfile !== humanProxy.id)) {
+    throw new TypeError('Unknown or incompatible mechanical profile');
+  }
+  const limits = mechanicalProfile === humanProxy.id ? humanProxy : null;
+  const queuedOrders = limits ? Array.from({ length: limits.commandDelayTicks }, () => Array(10).fill(idle)) : null;
   const rng = makeRng(seed);
   const state = {
     tick: 0,
@@ -115,7 +121,9 @@ export function createMatch(seed = 42, { maxTicks = 1800, loadout, questMode = f
   function step(actions) {
     if (state.done) throw new Error('Match is complete');
     if (!Array.isArray(actions) || actions.length !== 10) throw new TypeError('Expected 10 actions');
-    const orders = Array.from(actions, validateAction);
+    const submitted = Array.from(actions, validateAction);
+    const orders = queuedOrders ? queuedOrders.shift() : submitted;
+    queuedOrders?.push(submitted.map((action, index) => alive(state.players[index]) ? action : idle));
     if (riftRules) advanceRiftUnits(state.units, state.tick + 1, state.players);
     const views = observations();
     const events = [];
@@ -151,6 +159,7 @@ export function createMatch(seed = 42, { maxTicks = 1800, loadout, questMode = f
         continue;
       }
       const action = orders[index];
+      if (limits && action.type !== 'attack') delete player.windup;
       if (riftRules) {
         if (state.tick >= 65) player.gold += 2.04;
         player.hp = Math.min(player.maxHp, player.hp + player.combat.hpRegen / 5);
@@ -159,8 +168,12 @@ export function createMatch(seed = 42, { maxTicks = 1800, loadout, questMode = f
           events.push({ tick: state.tick, type: 'purchase', player: player.id, item: action.item });
         }
       }
-      if (action.type === 'move') moveToward(player, action,
-        (player.champion ? player.champion.movespeed / (riftRules ? mapUnit : 67) : 5) * (player.ghostUntil > state.tick ? 1.24 : 1) * (player.slowUntil > state.tick ? 0.5 : 1));
+      if (action.type === 'move') {
+        const speed = (player.champion ? player.champion.movespeed / (riftRules ? mapUnit : 67) : 5) *
+          (player.ghostUntil > state.tick ? 1.24 : 1) * (player.slowUntil > state.tick ? 0.5 : 1);
+        if (limits) limitMovement(player, action, speed, limits.turnRadiansPerTick);
+        else moveToward(player, action, speed);
+      }
       if (action.type === 'spell' && player.spells && castSpell(player, action, views[index], state.tick, hit, riftRules)) {
         events.push({ tick: state.tick, type: 'spell', player: player.id, spell: action.spell });
       }
@@ -169,6 +182,7 @@ export function createMatch(seed = 42, { maxTicks = 1800, loadout, questMode = f
         unit.team && distance(player, unit) <= 12)) {
         Object.assign(player, bases[player.team], { hp: player.maxHp ?? 100 });
         if (riftRules) player.mana = player.maxMana;
+        if (limits) delete player.heading;
       }
     }
 
@@ -182,9 +196,21 @@ export function createMatch(seed = 42, { maxTicks = 1800, loadout, questMode = f
         }
         continue;
       }
-      if (!target || distance(player, target) > (player.range ?? 10)) continue;
+      if (!target || distance(player, target) > (player.range ?? 10) ||
+          (riftRules && structureProtected(target, state.units))) {
+        if (limits) delete player.windup;
+        continue;
+      }
       if (riftRules) {
-        if (structureProtected(target, state.units) || (player.nextAttack ?? 0) > state.tick) continue;
+        if ((player.nextAttack ?? 0) > state.tick) continue;
+        if (limits) {
+          if (player.windup?.target !== target.id) {
+            player.windup = { target: target.id, readyAt: state.tick + limits.attackWindupTicks };
+            continue;
+          }
+          if (player.windup.readyAt > state.tick) continue;
+          delete player.windup;
+        }
         player.nextAttack = Math.max(state.tick - 0.999, player.nextAttack ?? state.tick) +
           1 / player.combat.attackSpeed;
         const amount = player.combat.ad;
@@ -271,7 +297,15 @@ export function createMatch(seed = 42, { maxTicks = 1800, loadout, questMode = f
       }
       target.hp = Math.max(0, target.hp - total);
       if (alive(target)) continue;
-      if (target.kind === 'player') target.respawnAt = state.tick + (riftRules ? 10 : 8);
+      if (target.kind === 'player') {
+        target.respawnAt = state.tick + (riftRules ? 10 : 8);
+        if (limits) {
+          const index = state.players.indexOf(target);
+          for (const queued of queuedOrders) queued[index] = idle;
+          delete target.windup;
+          delete target.heading;
+        }
+      }
       if (riftRules) {
         if (target.respawn) target.respawnAt = state.tick + target.respawn;
         if (target.tier === 'nexus') target.respawnAt = state.tick + 180;
@@ -306,7 +340,7 @@ export function createMatch(seed = 42, { maxTicks = 1800, loadout, questMode = f
     state.winner = surviving.length === 1 ? surviving[0].team : null;
     state.done = surviving.length < 2 || (maxTicks !== null && state.tick >= maxTicks);
     const rewards = state.players.map(player => state.winner ? (player.team === state.winner ? 1 : -1) : 0);
-    frames?.push({ actions: orders, events });
+    frames?.push({ actions: submitted, events });
     return { ...snapshot(), done: state.done, rewards, events: structuredClone(events) };
   }
 
@@ -315,7 +349,7 @@ export function createMatch(seed = 42, { maxTicks = 1800, loadout, questMode = f
     step,
     serializeReplay: () => {
       if (!frames) throw new Error('Replay recording is disabled');
-      return JSON.stringify({ version: roster ? 'abstract-1-champion-stats' : 'abstract-1', seed, maxTicks, ...(roster && { loadout: roster }), ...(questMode && { questMode }), ...(riftRules && { riftRules }), ...(spellPicks && { spellPicks }), frames });
+      return JSON.stringify({ version: roster ? 'abstract-1-champion-stats' : 'abstract-1', seed, maxTicks, ...(roster && { loadout: roster }), ...(questMode && { questMode }), ...(riftRules && { riftRules }), ...(limits && { mechanicalProfile }), ...(spellPicks && { spellPicks }), frames });
     },
   };
 }

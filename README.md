@@ -116,4 +116,4 @@ The benchmark CSV is `full_data_100.csv` from Jailson Barros da Silva Junior and
 
 ## Nexus-only termination under the Rift ruleset
 
-The self-play runner defaults to unlimited games and the [26.23 Rift ruleset](experiments/RIFT_26_23.md). A numeric tick cap replays the earlier abstract benchmark configuration.
+The self-play runner defaults to unlimited games with coarse mechanical limits and the [26.23 Rift ruleset](experiments/RIFT_26_23.md). A numeric tick cap replays the earlier abstract benchmark configuration.
